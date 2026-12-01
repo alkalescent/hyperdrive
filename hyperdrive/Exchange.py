@@ -233,6 +233,15 @@ class AlpacaEx(CEX):
         """
         return self.make_request("GET", "account")
 
+    def get_clock(self) -> Any:
+        """Get the US market clock.
+
+        Returns:
+            Clock data with timestamp, is_open, next_open, and next_close. The
+            three times are ISO 8601 strings that carry their UTC offsets.
+        """
+        return self.make_request("GET", "clock")
+
     def create_order(self, symbol: str, side: str, notional: int | float | str) -> Any:
         """Create a market order by notional value.
 

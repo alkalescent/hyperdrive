@@ -5,8 +5,8 @@ name: Optimize Portfolio
 
 on:
   schedule:
-    - cron: "15 13 1-7 * *"
-    # 09:15am EDT 
+    - cron: "45 14 1-7 * *"
+    # 10:45am EDT, 9:45am EST
   workflow_dispatch:
 
 permissions:
@@ -32,13 +32,22 @@ jobs:
       - name: Install dependencies
         run: make ci
 
+      - name: Check market clock
+        id: clock
+        env:
+          ALPACA: ${{ secrets.ALPACA }}
+          ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
+        run: uv run --frozen --no-dev python util/market_open.py
+
       - name: Decrypt script
+        if: steps.clock.outputs.open == 'true'
         env:
           RH_PASSWORD: ${{ secrets.RH_PASSWORD }}
           SALT: ${{ secrets.SALT }}
         run: uv run --frozen --no-dev python util/decrypt.py encrypted/optimize_portfolio.py
 
       - name: Optimize portfolio
+        if: steps.clock.outputs.open == 'true'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
