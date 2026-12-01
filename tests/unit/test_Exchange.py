@@ -74,6 +74,14 @@ SAMPLE_KRAKEN_TRADE = {
     "trade_id": "TZX2YO-WCZN5-6GIH3E",
 }
 
+# The example body on Alpaca's Get US Market Clock page (read 2026-12-01).
+SAMPLE_ALPACA_CLOCK = {
+    "is_open": True,
+    "next_close": "2025-06-24T16:00:00-04:00",
+    "next_open": "2025-06-25T09:30:00-04:00",
+    "timestamp": "2025-06-24T14:15:22-04:00",
+}
+
 
 # ============================================================
 # Fixtures
@@ -748,6 +756,88 @@ class TestAlpacaExEdgeCases:
             responses.DELETE, f"{base}/orders/gone1", body="", status=204
         )
         assert alpaca.cancel_order("gone1") is None
+
+
+class TestAlpacaClock:
+    """Tests for AlpacaEx.get_clock."""
+
+    def test_get_clock_paper(
+        self, alpaca: Any, mock_alpaca_api: responses.RequestsMock
+    ) -> None:
+        """Test the clock is read from the paper host with the paper keys."""
+        route = mock_alpaca_api.add(
+            responses.GET,
+            "https://paper-api.alpaca.markets/v2/clock",
+            json=SAMPLE_ALPACA_CLOCK,
+        )
+
+        assert alpaca.get_clock() == SAMPLE_ALPACA_CLOCK
+
+        assert route.call_count == 1
+        request = route.calls[0].request
+        assert request.method == "GET"
+        assert request.url == "https://paper-api.alpaca.markets/v2/clock"
+        headers = request.headers
+        assert headers is not None
+        assert headers["APCA-API-KEY-ID"] == "test_alpaca_key"
+        assert headers["APCA-API-SECRET-KEY"] == "test_alpaca_secret"
+
+    def test_get_clock_live(
+        self, mock_env_vars: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test the clock is read from the live host with the live keys."""
+        from hyperdrive.Exchange import AlpacaEx
+
+        # C.TEST is read at import, and AlpacaEx trades on paper whenever it is set.
+        monkeypatch.setattr(C, "TEST", False)
+        live = AlpacaEx("live_key", "live_secret", paper=False)
+        assert live.base == "https://api.alpaca.markets"
+
+        with responses.RequestsMock() as rsps:
+            route = rsps.add(
+                responses.GET,
+                "https://api.alpaca.markets/v2/clock",
+                json=SAMPLE_ALPACA_CLOCK,
+            )
+            assert live.get_clock() == SAMPLE_ALPACA_CLOCK
+
+        request = route.calls[0].request
+        assert request.url == "https://api.alpaca.markets/v2/clock"
+        headers = request.headers
+        assert headers is not None
+        assert headers["APCA-API-KEY-ID"] == "live_key"
+        assert headers["APCA-API-SECRET-KEY"] == "live_secret"
+
+    @pytest.mark.parametrize("status", [401, 403, 429, 500])
+    def test_get_clock_error_status(
+        self, alpaca: Any, mock_alpaca_api: responses.RequestsMock, status: int
+    ) -> None:
+        """Test a non-200 answer raises with the response text."""
+        mock_alpaca_api.add(
+            responses.GET,
+            "https://paper-api.alpaca.markets/v2/clock",
+            json={"message": "clock refused"},
+            status=status,
+        )
+
+        with pytest.raises(RuntimeError, match="clock refused"):
+            alpaca.get_clock()
+
+    def test_get_clock_uses_request_timeout(self, alpaca: Any) -> None:
+        """Bound the clock request so a stalled connection cannot hang the job."""
+        response = MagicMock(ok=True, content=b"{}")
+        response.json.return_value = {}
+
+        with patch(
+            "hyperdrive.Exchange.requests.request", return_value=response
+        ) as request:
+            alpaca.get_clock()
+
+        assert request.call_args.args == (
+            "GET",
+            "https://paper-api.alpaca.markets/v2/clock",
+        )
+        assert request.call_args.kwargs["timeout"] == C.API_TIMEOUT
 
 
 class TestBinanceEdgeCases:
