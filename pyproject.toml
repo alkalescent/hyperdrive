@@ -50,14 +50,17 @@ dev = [
     "pytest-cov",
     "pytest-xdist",
     "ordered-set",
-    "ruff",
+    # Exact versions: a new ruff can restyle code that make lint checks, and a
+    # new ty can report new findings, so each arrives as its own update instead
+    # of riding along with a lock file refresh.
+    "ruff==0.17.7",
     "moto",
     "pytest-mock",
     "responses",
     "freezegun",
     {include-group = "qr"},
     {include-group = "keepalive"},
-    "ty",
+    "ty==1.4.0",
 ]
 # Only the QR and Keep Alive jobs install these, next to the main dependencies.
 qr = ["qrcode[pil]"]
