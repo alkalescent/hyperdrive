@@ -9,6 +9,14 @@ permissions:
   contents: read
 
 # Secrets go to the steps that use them, as in the scheduled workflows.
+#
+# Renovate's pull requests come from renovate/ branches and update the code
+# these jobs run, so every job that holds a credential skips them: the QR
+# push (a write token), the TestPyPI upload, and the data pipeline (AWS,
+# exchange, and data accounts, and the scripts' decryption secrets). Test,
+# Smoke Fresh Install, Release Build, and Script Imports hold none and gate
+# those pull requests. A skipped job reports "skipped", which Renovate
+# counts as passing.
 env:
   RUN_ID: ${{ github.run_id }}
   TEST: true
@@ -21,6 +29,7 @@ jobs:
   qr:
     name: QR Codes
     needs: test
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write  # Needed to push QR code updates
@@ -59,6 +68,7 @@ jobs:
   version:
     name: Version Preview
     needs: test
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -418,6 +428,7 @@ jobs:
   update-indices:
     name: Update Indices
     needs: test
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -440,6 +451,7 @@ jobs:
   update-ohlc:
     name: Update OHLC
     needs: [update-indices]
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # PRs exercise Alpaca paper data against dev S3; production covers both providers.
@@ -470,6 +482,7 @@ jobs:
   create-model:
     name: Create Model
     needs: update-ohlc
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -499,6 +512,7 @@ jobs:
   optimize-portfolio:
     name: Optimize Portfolio
     needs: update-ohlc
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -528,6 +542,7 @@ jobs:
   visualize:
     name: Create Visualization
     needs: create-model
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -549,6 +564,7 @@ jobs:
   predict-signal:
     name: Predict Signal
     needs: create-model
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -580,6 +596,7 @@ jobs:
   update-api:
     name: Update API
     needs: predict-signal
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -605,6 +622,7 @@ jobs:
   execute-order:
     name: Execute Order
     needs: predict-signal
+    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
