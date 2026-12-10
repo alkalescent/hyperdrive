@@ -814,6 +814,30 @@ class TestBlending:
         assert estimate.eth == Decimal("0.000000001")
         assert "capital change" in caplog.text
 
+    def test_lost_corroboration_is_flagged(
+        self, window: RewardWindow, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Report a value left uncorroborated when a provider drops out."""
+        providers: dict[str, RewardProvider] = {
+            "dune": StubProvider(error=ValueError("dune down")),
+            "quicknode": StubProvider({window: RewardTotal(0)}),
+        }
+        with caplog.at_level(logging.WARNING):
+            estimate = StakingRewards(providers).fetch([window])[window]
+        assert estimate.eth == Decimal(0)
+        assert "Only quicknode priced" in caplog.text
+        assert "uncorroborated" in caplog.text
+
+    def test_sole_configured_provider_is_quiet(
+        self, window: RewardWindow, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Stay silent when one provider is the configured arrangement."""
+        provider = StubProvider({window: RewardTotal(40_000_000)})
+        with caplog.at_level(logging.WARNING):
+            estimate = StakingRewards({"quicknode": provider}).fetch([window])[window]
+        assert estimate.eth == Decimal("0.04")
+        assert "uncorroborated" not in caplog.text
+
     def test_configured_provider_validation(
         self, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
     ) -> None:

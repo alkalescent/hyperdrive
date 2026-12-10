@@ -7,10 +7,23 @@ import pandas as pd
 import pyotp
 import robin_stocks.robinhood as rh
 from dotenv import find_dotenv, load_dotenv
+from robin_stocks.robinhood import urls
 
 from . import Constants as C
 from .Constants import PathFinder
+from .DataSource import MarketData
 from .FileOps import FileReader, FileWriter
+
+_market: MarketData | None = None
+
+
+def market() -> MarketData:
+    """Return the shared market-data helper used for retries."""
+    global _market
+    if _market:
+        return _market
+    _market = MarketData()
+    return _market
 
 
 class Robinhood:
@@ -141,14 +154,54 @@ class Robinhood:
 
         return list(self.holdings)
 
+    def paginate(self, url: str) -> list[dict[str, Any]]:
+        """Walk every page of a paginated endpoint or raise.
+
+        The library's own paginating helper prints a warning and returns the
+        pages it already had when one fails, which is indistinguishable from a
+        short answer. Callers write those results into records that are never
+        revisited, so an incomplete walk has to fail instead.
+
+        Args:
+            url: First page of the endpoint.
+
+        Returns:
+            Every record across all pages.
+
+        Raises:
+            RuntimeError: If any page could not be read.
+        """
+
+        def _get_page(target: str) -> dict[str, Any]:
+            """Read one page, treating a swallowed HTTP error as failure."""
+            page = self.api.request_get(target, "regular")
+            # request_get catches HTTPError and returns None rather than
+            # raising, so an unreadable page arrives as a quiet None.
+            if not isinstance(page, dict):
+                raise RuntimeError(f"Robinhood page failed: {target}")
+            return page
+
+        results: list[dict[str, Any]] = []
+        page_url: str | None = url
+        while page_url:
+            page = market().try_again(_get_page, target=page_url)
+            results.extend(page["results"])
+            page_url = page["next"]
+        return results
+
     def get_dividends(self) -> list[dict[str, Any]]:
         """Get dividends for all stocks in portfolio.
 
         Returns:
             List of dividends.
+
+        Raises:
+            RuntimeError: If any page of dividends could not be read.
         """
         if not hasattr(self, "dividends"):
-            self.dividends = self.api.get_dividends()
+            # Assigned only after a complete walk, so a failure caches nothing
+            # and the next call retries rather than replaying partial data.
+            self.dividends = self.paginate(urls.dividends_url())
         return self.dividends
 
     def get_options(self) -> list[dict[str, Any]]:
@@ -156,9 +209,12 @@ class Robinhood:
 
         Returns:
             List of options.
+
+        Raises:
+            RuntimeError: If any page of option orders could not be read.
         """
         if not hasattr(self, "options"):
-            self.options = self.api.get_all_option_orders()
+            self.options = self.paginate(urls.option_orders_url())
         return self.options
 
     def get_events(self, symbol: str) -> list[dict[str, Any]]:

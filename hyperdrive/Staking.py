@@ -906,6 +906,16 @@ class StakingRewards:
                 values = [value for value in values if value[0] != "quicknode"]
             if len(values) > 1:
                 self._warn_disagreement(window, values)
+            elif len(self.providers) > 1:
+                # Corroboration was configured but did not arrive. A lone
+                # provider configured on purpose is not worth reporting.
+                name, amount = values[0]
+                LOGGER.warning(
+                    "Only %s priced %s: %s ETH, uncorroborated",
+                    name,
+                    window.end.date(),
+                    amount,
+                )
             average = sum((value for _, value in values), Decimal(0)) / Decimal(
                 len(values)
             )

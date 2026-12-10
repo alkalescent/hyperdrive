@@ -33,10 +33,15 @@ jobs:
 
       - name: Set up Google credentials
         env:
-          GOOGLE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT }}
+          GSPREAD: ${{ secrets.GSPREAD }}
         run: |
+          if [ -z "$GSPREAD" ]; then
+            echo "GSPREAD secret is empty or unset" >&2
+            exit 1
+          fi
           mkdir -p ~/.config/gspread
-          printf '%s' "$GOOGLE_SERVICE_ACCOUNT" > ~/.config/gspread/service_account.json
+          printf '%s' "$GSPREAD" > ~/.config/gspread/service_account.json
+          python -m json.tool ~/.config/gspread/service_account.json > /dev/null
 
       - name: Update spreadsheet
         env:
