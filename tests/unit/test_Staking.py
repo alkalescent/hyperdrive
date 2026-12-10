@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -776,41 +775,59 @@ class TestBlending:
         )
 
     def test_positive_dune_ignores_zero_quicknode(
-        self, window: RewardWindow, caplog: pytest.LogCaptureFixture
+        self, window: RewardWindow, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """Use positive Dune rewards without averaging in a QuickNode zero."""
         providers = {
             "dune": StubProvider({window: RewardTotal(40_000_000)}),
             "quicknode": StubProvider({window: RewardTotal(0)}),
         }
-        with caplog.at_level(logging.WARNING):
-            estimate = StakingRewards(providers).fetch([window])[window]
+        estimate = StakingRewards(providers).fetch([window])[window]
         assert estimate.eth == Decimal("0.04")
         assert estimate.source_values == (("dune", Decimal("0.04")),)
-        assert "Ignoring zero QuickNode rewards" in caplog.text
+        assert "Ignoring zero QuickNode rewards" in capsys.readouterr().out
 
     def test_material_disagreement_warns_but_averages(
-        self, window: RewardWindow, caplog: pytest.LogCaptureFixture
+        self, window: RewardWindow, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """Log a material difference without discarding either value."""
         providers = {
             "dune": StubProvider({window: RewardTotal(10_000_000)}),
             "quicknode": StubProvider({window: RewardTotal(20_000_000)}),
         }
-        with caplog.at_level(logging.WARNING):
-            result = StakingRewards(providers).fetch([window])[window]
+        result = StakingRewards(providers).fetch([window])[window]
         assert result.eth == Decimal("0.015")
-        assert "rewards differ" in caplog.text
+        assert "rewards differ" in capsys.readouterr().out
 
     def test_capital_change_is_reported(
-        self, window: RewardWindow, caplog: pytest.LogCaptureFixture
+        self, window: RewardWindow, capsys: pytest.CaptureFixture[str]
     ) -> None:
         """Preserve valid Dune rewards while reporting excluded capital."""
         provider = StubProvider({window: RewardTotal(1, 0, 9)})
-        with caplog.at_level(logging.WARNING):
-            estimate = StakingRewards({"dune": provider}).fetch([window])[window]
+        estimate = StakingRewards({"dune": provider}).fetch([window])[window]
         assert estimate.eth == Decimal("0.000000001")
-        assert "capital change" in caplog.text
+        assert "capital change" in capsys.readouterr().out
+
+    def test_lost_corroboration_is_flagged(
+        self, window: RewardWindow, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Report a value left uncorroborated when a provider drops out."""
+        providers = {
+            "dune": StubProvider(error=ValueError("dune down")),
+            "quicknode": StubProvider({window: RewardTotal(0)}),
+        }
+        estimate = StakingRewards(providers).fetch([window])[window]
+        assert estimate.eth == Decimal(0)
+        assert "Only quicknode priced" in capsys.readouterr().out
+
+    def test_sole_configured_provider_is_quiet(
+        self, window: RewardWindow, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Stay silent when one provider is the configured arrangement."""
+        provider = StubProvider({window: RewardTotal(40_000_000)})
+        estimate = StakingRewards({"quicknode": provider}).fetch([window])[window]
+        assert estimate.eth == Decimal("0.04")
+        assert "uncorroborated" not in capsys.readouterr().out
 
     def test_configured_provider_validation(
         self, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture

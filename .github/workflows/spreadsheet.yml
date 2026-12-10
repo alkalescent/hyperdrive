@@ -34,9 +34,16 @@ jobs:
         run: make ci
 
       - name: Set up Google credentials
+        env:
+          GSPREAD: ${{ secrets.GSPREAD }}
         run: |
+          if [ -z "$GSPREAD" ]; then
+            echo "GSPREAD secret is empty or unset" >&2
+            exit 1
+          fi
           mkdir -p ~/.config/gspread
-          echo '${{ secrets.GOOGLE_SERVICE_ACCOUNT }}' > ~/.config/gspread/service_account.json
+          printf '%s' "$GSPREAD" > ~/.config/gspread/service_account.json
+          python -c "import json,os,pathlib; json.loads(pathlib.Path(os.path.expanduser('~/.config/gspread/service_account.json')).read_text())"
 
       - name: Update spreadsheet
         env:

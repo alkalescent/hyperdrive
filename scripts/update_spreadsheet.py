@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import os
 import sys
 from datetime import UTC, datetime, timedelta
@@ -21,8 +20,6 @@ from hyperdrive.Staking import (
     RewardWindow,
     StakingRewards,
 )
-
-LOGGER = logging.getLogger(__name__)
 
 
 def calculate_options_value(options: pd.DataFrame, start: str, end: str) -> float:
@@ -87,7 +84,6 @@ def _window(end: pd.Timestamp) -> RewardWindow:
 
 def main() -> None:
     """Compute every resolved value, then update the spreadsheet."""
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     dry_run = (
         "--dry-run" in sys.argv
         or os.environ.get("SPREADSHEET_DRY_RUN", "false").lower() == "true"
@@ -106,7 +102,7 @@ def main() -> None:
         (frame["Date"].dt.date < today) & frame[editable].map(_is_blank).any(axis=1)
     ]
     if targets.empty:
-        LOGGER.info("No spreadsheet cells need updating")
+        print("No spreadsheet cells need updating", flush=True)
         return
 
     column_numbers = {name: index + 1 for index, name in enumerate(columns)}
@@ -133,7 +129,7 @@ def main() -> None:
                 ).dt.strftime(DATE_FMT)
             robinhood_available = True
         except Exception as error:
-            LOGGER.error("Robinhood data is unavailable: %s", error)
+            print(f"Robinhood data is unavailable: {error}", flush=True)
 
     for index, row in targets.iterrows():
         end = pd.Timestamp(row["Date"])
@@ -141,16 +137,16 @@ def main() -> None:
         start_text = start.strftime(DATE_FMT)
         end_text = end.strftime(DATE_FMT)
         sheet_row = int(index) + row_offset
-        if _is_blank(row["Dividends"]) and robinhood_available:
-            value = 0
-            if not dividends.empty:
-                selected = dividends[
-                    (dividends["payable_date"] >= start_text)
-                    & (dividends["payable_date"] < end_text)
-                ]
-                value = round(selected["amount"].astype(float).sum())
+        if _is_blank(row["Dividends"]) and robinhood_available and not dividends.empty:
+            # Robinhood.paginate raises on an incomplete walk, so reaching here
+            # means the fetch covered every page. A zero is a real quiet week.
+            selected = dividends[
+                (dividends["payable_date"] >= start_text)
+                & (dividends["payable_date"] < end_text)
+            ]
+            value = round(selected["amount"].astype(float).sum())
             writes.append((sheet_row, column_numbers["Dividends"], value))
-        if _is_blank(row["Options"]) and robinhood_available:
+        if _is_blank(row["Options"]) and robinhood_available and not options.empty:
             value = round(calculate_options_value(options, start_text, end_text))
             writes.append((sheet_row, column_numbers["Options"], value))
 
@@ -165,7 +161,7 @@ def main() -> None:
             estimates = StakingRewards().fetch(windows)
             prices = _price_periods(list(estimates))
         except (RewardProviderError, RuntimeError, requests.RequestException) as error:
-            LOGGER.error("Crypto cells remain empty: %s", error)
+            print(f"Crypto cells remain empty: {error}", flush=True)
             estimates = {}
             prices = {}
         for index, window in crypto_rows:
@@ -175,23 +171,22 @@ def main() -> None:
                 usd = (estimate.eth * price).quantize(
                     Decimal("1"), rounding=ROUND_HALF_UP
                 )
-                LOGGER.info(
-                    "Crypto %s: %s ETH from %s, %s USD",
-                    window.end.date(),
-                    estimate.eth,
-                    ", ".join(estimate.sources),
-                    usd,
+                print(
+                    f"Crypto {window.end.date()}: {estimate.eth} ETH from "
+                    f"{', '.join(estimate.sources)}, {usd} USD",
+                    flush=True,
                 )
                 writes.append((index + row_offset, column_numbers["Crypto"], int(usd)))
             else:
-                LOGGER.warning("Crypto remains empty for %s", window.end.date())
+                print(f"Crypto remains empty for {window.end.date()}", flush=True)
 
     for row, column, value in writes:
         if dry_run:
-            LOGGER.info("Dry run: row=%s column=%s value=%s", row, column, value)
+            print(f"Dry run: row={row} column={column} value={value}", flush=True)
         else:
             worksheet.update_cell(row, column, value)
-    LOGGER.info("%s %s cells", "Would write" if dry_run else "Wrote", len(writes))
+    action = "Would write" if dry_run else "Wrote"
+    print(f"{action} {len(writes)} cells", flush=True)
 
 
 if __name__ == "__main__":

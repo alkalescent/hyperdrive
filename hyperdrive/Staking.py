@@ -11,7 +11,6 @@ neither provider can determine a complete value.
 
 from __future__ import annotations
 
-import logging
 import os
 import re
 import time
@@ -28,7 +27,6 @@ from requests import Response, Session
 from . import Constants as C
 from .DataSource import MarketData
 
-LOGGER = logging.getLogger(__name__)
 GWEI_PER_ETH = Decimal(10**9)
 WEI_PER_ETH = Decimal(10**18)
 DISAGREEMENT_ABSOLUTE_ETH = Decimal("0.001")
@@ -587,9 +585,7 @@ class QuickNodeRewardProvider:
                 requests.RequestException,
                 ValueError,
             ) as error:
-                LOGGER.warning(
-                    "QuickNode rewards unavailable for %s: %s", window, error
-                )
+                print(f"QuickNode rewards unavailable for {window}: {error}")
         return totals
 
     def _fetch_window(self, window: RewardWindow) -> RewardTotal:
@@ -872,7 +868,7 @@ class StakingRewards:
                 requests.RequestException,
                 ValueError,
             ) as error:
-                LOGGER.warning("%s rewards unavailable: %s", name, error)
+                print(f"{name} rewards unavailable: {error}")
                 results[name] = {}
         estimates: dict[RewardWindow, RewardEstimate] = {}
         for window in windows:
@@ -881,11 +877,9 @@ class StakingRewards:
                 total = results[name].get(window)
                 if total:
                     if total.capital_change_gwei:
-                        LOGGER.warning(
-                            "%s reported a %s Gwei capital change for %s",
-                            name,
-                            total.capital_change_gwei,
-                            window,
+                        print(
+                            f"{name} reported a {total.capital_change_gwei} Gwei "
+                            f"capital change for {window}"
                         )
                     values.append((name, total.eth))
             if not values:
@@ -897,15 +891,21 @@ class StakingRewards:
                 source_values.get("dune", Decimal(0)) > 0
                 and source_values.get("quicknode") == 0
             ):
-                LOGGER.warning(
-                    "Ignoring zero QuickNode rewards for %s because Dune reported "
-                    "%s ETH",
-                    window,
-                    source_values["dune"],
+                print(
+                    f"Ignoring zero QuickNode rewards for {window} because Dune "
+                    f"reported {source_values['dune']} ETH"
                 )
                 values = [value for value in values if value[0] != "quicknode"]
             if len(values) > 1:
                 self._warn_disagreement(window, values)
+            elif len(self.providers) > 1:
+                # Corroboration was configured but did not arrive. A lone
+                # provider configured on purpose is not worth reporting.
+                name, amount = values[0]
+                print(
+                    f"Only {name} priced {window.end.date()}: "
+                    f"{amount} ETH, uncorroborated"
+                )
             average = sum((value for _, value in values), Decimal(0)) / Decimal(
                 len(values)
             )
@@ -922,9 +922,7 @@ class StakingRewards:
         relative = DISAGREEMENT_RELATIVE * max(abs(value) for value in amounts)
         threshold = max(DISAGREEMENT_ABSOLUTE_ETH, relative)
         if difference > threshold:
-            LOGGER.warning(
-                "Validator rewards differ for %s: values=%s difference=%s ETH",
-                window,
-                values,
-                difference,
+            print(
+                f"Validator rewards differ for {window}: values={values} "
+                f"difference={difference} ETH"
             )
