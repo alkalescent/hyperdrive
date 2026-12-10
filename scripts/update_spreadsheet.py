@@ -134,6 +134,14 @@ def main() -> None:
             robinhood_available = True
         except Exception as error:
             LOGGER.error("Robinhood data is unavailable: %s", error)
+        if robinhood_available and dividends.empty:
+            LOGGER.warning(
+                "Robinhood returned no dividends; Dividends cells stay empty"
+            )
+        if robinhood_available and options.empty:
+            LOGGER.warning(
+                "Robinhood returned no filled option orders; Options cells stay empty"
+            )
 
     for index, row in targets.iterrows():
         end = pd.Timestamp(row["Date"])
@@ -141,16 +149,16 @@ def main() -> None:
         start_text = start.strftime(DATE_FMT)
         end_text = end.strftime(DATE_FMT)
         sheet_row = int(index) + row_offset
-        if _is_blank(row["Dividends"]) and robinhood_available:
-            value = 0
-            if not dividends.empty:
-                selected = dividends[
-                    (dividends["payable_date"] >= start_text)
-                    & (dividends["payable_date"] < end_text)
-                ]
-                value = round(selected["amount"].astype(float).sum())
+        if _is_blank(row["Dividends"]) and robinhood_available and not dividends.empty:
+            # Robinhood.paginate raises on an incomplete walk, so reaching here
+            # means the fetch covered every page. A zero is a real quiet week.
+            selected = dividends[
+                (dividends["payable_date"] >= start_text)
+                & (dividends["payable_date"] < end_text)
+            ]
+            value = round(selected["amount"].astype(float).sum())
             writes.append((sheet_row, column_numbers["Dividends"], value))
-        if _is_blank(row["Options"]) and robinhood_available:
+        if _is_blank(row["Options"]) and robinhood_available and not options.empty:
             value = round(calculate_options_value(options, start_text, end_text))
             writes.append((sheet_row, column_numbers["Options"], value))
 

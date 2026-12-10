@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from robin_stocks.robinhood import urls
 
 from hyperdrive import Constants as C
 
@@ -104,15 +105,20 @@ def mock_robinhood(mock_env_vars: None) -> Generator[MagicMock, None, None]:
         # Mock build_holdings
         mock_rh.build_holdings.return_value = SAMPLE_HOLDINGS.copy()
 
-        # Mock get_dividends
-        mock_rh.get_dividends.return_value = [
-            {"symbol": "AAPL", "amount": "0.22", "payable_date": "2024-01-15"}
-        ]
+        # Dividends and option orders are paginated, so Broker.paginate walks
+        # request_get itself. One page each, with no follow-on page.
+        def mock_request_get(url: str, data_type: str = "regular") -> Any:
+            if url == urls.dividends_url():
+                record = {
+                    "symbol": "AAPL",
+                    "amount": "0.22",
+                    "payable_date": "2024-01-15",
+                }
+            else:
+                record = {"symbol": "AAPL", "type": "call", "quantity": "1"}
+            return {"results": [record], "next": None}
 
-        # Mock get_all_option_orders
-        mock_rh.get_all_option_orders.return_value = [
-            {"symbol": "AAPL", "type": "call", "quantity": "1"}
-        ]
+        mock_rh.request_get.side_effect = mock_request_get
 
         # Mock get_events
         mock_rh.get_events.return_value = [
@@ -291,7 +297,9 @@ class TestRobinhood:
         """Test getting dividends."""
         dividends = rh.get_dividends()
 
-        mock_robinhood.get_dividends.assert_called_once()
+        mock_robinhood.request_get.assert_called_once_with(
+            urls.dividends_url(), "regular"
+        )
         assert len(dividends) == 1
         assert dividends[0]["symbol"] == "AAPL"
 
@@ -301,13 +309,15 @@ class TestRobinhood:
         rh.get_dividends()
 
         # Should only call API once
-        assert mock_robinhood.get_dividends.call_count == 1
+        assert mock_robinhood.request_get.call_count == 1
 
     def test_get_options(self, rh: Any, mock_robinhood: MagicMock) -> None:
         """Test getting options."""
         options = rh.get_options()
 
-        mock_robinhood.get_all_option_orders.assert_called_once()
+        mock_robinhood.request_get.assert_called_once_with(
+            urls.option_orders_url(), "regular"
+        )
         assert len(options) == 1
         assert options[0]["symbol"] == "AAPL"
         assert options[0]["type"] == "call"
@@ -318,7 +328,72 @@ class TestRobinhood:
         rh.get_options()
 
         # Should only call API once
-        assert mock_robinhood.get_all_option_orders.call_count == 1
+        assert mock_robinhood.request_get.call_count == 1
+
+    def test_paginate_follows_every_page(
+        self, rh: Any, mock_robinhood: MagicMock
+    ) -> None:
+        """Test the walk concatenates pages until next is empty."""
+        mock_robinhood.request_get.side_effect = [
+            {"results": [{"id": "a"}], "next": "https://api/page2"},
+            {"results": [{"id": "b"}], "next": None},
+        ]
+
+        assert rh.paginate("https://api/page1") == [{"id": "a"}, {"id": "b"}]
+        assert mock_robinhood.request_get.call_count == 2
+        # The second call must use the url the first page handed back.
+        assert mock_robinhood.request_get.call_args_list[1][0][0] == (
+            "https://api/page2"
+        )
+
+    def test_paginate_retries_a_failed_page(
+        self, rh: Any, mock_robinhood: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a page that fails once and then loads completes the walk."""
+        monkeypatch.setattr(C, "DEFAULT_RETRIES", 2)
+        monkeypatch.setattr(C, "DEFAULT_DELAY", 0)
+        mock_robinhood.request_get.side_effect = [
+            {"results": [{"id": "a"}], "next": "https://api/page2"},
+            None,
+            {"results": [{"id": "b"}], "next": None},
+        ]
+
+        assert rh.paginate("https://api/page1") == [{"id": "a"}, {"id": "b"}]
+
+    def test_paginate_raises_on_unreadable_page(
+        self, rh: Any, mock_robinhood: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a swallowed page error fails instead of truncating silently."""
+        monkeypatch.setattr(C, "DEFAULT_RETRIES", 2)
+        monkeypatch.setattr(C, "DEFAULT_DELAY", 0)
+        # request_get returns None rather than raising when a page fails.
+        mock_robinhood.request_get.side_effect = [
+            {"results": [{"id": "a"}], "next": "https://api/page2"},
+            None,
+            None,
+        ]
+
+        with pytest.raises(RuntimeError, match="page2"):
+            rh.paginate("https://api/page1")
+
+    def test_failed_walk_caches_nothing(
+        self, rh: Any, mock_robinhood: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a later call retries rather than replaying partial data."""
+        monkeypatch.setattr(C, "DEFAULT_RETRIES", 2)
+        monkeypatch.setattr(C, "DEFAULT_DELAY", 0)
+        mock_robinhood.request_get.side_effect = [None, None]
+
+        with pytest.raises(RuntimeError):
+            rh.get_dividends()
+        assert not hasattr(rh, "dividends")
+
+        mock_robinhood.request_get.side_effect = None
+        mock_robinhood.request_get.return_value = {
+            "results": [{"symbol": "MSFT"}],
+            "next": None,
+        }
+        assert rh.get_dividends() == [{"symbol": "MSFT"}]
 
     def test_get_events(self, rh: Any, mock_robinhood: MagicMock) -> None:
         """Test getting events for a symbol."""
