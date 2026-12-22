@@ -154,9 +154,9 @@ class FileReader:
             column: Column name to use for deduplication.
             save_fmt: Optional date format for saving.
             missing_ok: Return the stored rows when ``new`` is empty and lacks
-                ``column``, as when a run places no orders. A source that has
-                rows for every window passes False, so an empty fetch raises
-                KeyError and counts against the failure budget of its script.
+                ``column``, as when a run places no orders. Data sources pass
+                False, so an empty fetch still raises KeyError and counts
+                against the failure budget of the script that called it.
 
         Returns:
             Merged DataFrame with new entries taking precedence.

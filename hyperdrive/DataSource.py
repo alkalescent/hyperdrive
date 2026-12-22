@@ -210,16 +210,22 @@ class MarketData:
             **kwargs: Must include 'symbol'. Other args passed to get_dividends.
 
         Returns:
-            Path to saved file, or None if save failed.
+            Path to saved file, or None if nothing was saved.
         """
-        symbol = kwargs["symbol"]
-        filename = self.finder.get_dividends_path(symbol, self.provider)
+        filename = self.finder.get_dividends_path(kwargs["symbol"], self.provider)
+        return self._save_events(filename, self.get_dividends, **kwargs)
+
+    def _save_events(
+        self, filename: str, fetch: Callable[..., pd.DataFrame], **kwargs: Any
+    ) -> str | None:
+        """Merge fetched dividends or splits into the stored file of a symbol."""
         if os.path.exists(filename):
             os.remove(filename)
-        # Most symbols pay no dividend in a short window. The stored rows stand.
-        df = self.reader.update_df(
-            filename, self.get_dividends(**kwargs), C.EX, C.DATE_FMT
-        )
+        fetched = fetch(**kwargs)
+        # Most symbols have none in a short window, so their file is up to date.
+        if fetched.empty:
+            return None
+        df = self.reader.update_df(filename, fetched, C.EX, C.DATE_FMT)
         self.writer.update_csv(filename, df)
         if os.path.exists(filename):
             return filename
@@ -269,20 +275,10 @@ class MarketData:
             **kwargs: Must include 'symbol'. Other args passed to get_splits.
 
         Returns:
-            Path to saved file, or None if save failed.
+            Path to saved file, or None if nothing was saved.
         """
-        symbol = kwargs["symbol"]
-        filename = self.finder.get_splits_path(symbol, self.provider)
-        if os.path.exists(filename):
-            os.remove(filename)
-        # Most symbols do not split in a short window. The stored rows stand.
-        df = self.reader.update_df(
-            filename, self.get_splits(**kwargs), C.EX, C.DATE_FMT
-        )
-        self.writer.update_csv(filename, df)
-        if os.path.exists(filename):
-            return filename
-        return None
+        filename = self.finder.get_splits_path(kwargs["symbol"], self.provider)
+        return self._save_events(filename, self.get_splits, **kwargs)
 
     def standardize_ohlc(
         self, symbol: str, df: pd.DataFrame, filename: str | None = None
