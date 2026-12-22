@@ -1020,6 +1020,8 @@ class FakeAccount:
         after_cancel: Fields an order takes on once its cancellation is asked for.
         refused: Orders whose cancellation the broker refuses.
         failed_reads: How many reads of an order fail before one succeeds.
+        unplaceable: Symbol that the broker accepts no order for.
+        placed: Orders that the broker accepted, in sequence.
         cancelled: Orders whose cancellation was requested, in sequence.
     """
 
@@ -1029,16 +1031,22 @@ class FakeAccount:
         after_cancel: dict[str, dict[str, str]] | None = None,
         refused: tuple[str, ...] = (),
         failed_reads: dict[str, int] | None = None,
+        unplaceable: str = "",
     ) -> None:
         """Take the orders by ID and how each reacts."""
         self.orders = orders
         self.after_cancel = after_cancel or {}
         self.refused = refused
         self.failed_reads = failed_reads or {}
+        self.unplaceable = unplaceable
+        self.placed: list[str] = []
         self.cancelled: list[str] = []
 
     def place(self, symbol: str) -> dict[str, str]:
         """Accept an order, using the symbol as its ID."""
+        if symbol == self.unplaceable:
+            raise RuntimeError("insufficient buying power")
+        self.placed.append(symbol)
         return {"id": symbol, "status": "accepted"}
 
     def get_order(self, id: str) -> dict[str, str]:
@@ -1163,6 +1171,59 @@ class TestAlpacaUnfilledOrders:
             self.fill(alpaca, account)
 
         assert [order["filled_qty"] for order in error.value.orders] == ["2"]
+
+    @pytest.mark.parametrize("paper", [True, False])
+    def test_failed_placement_sees_the_earlier_orders_through(
+        self, alpaca: Any, paper: bool
+    ) -> None:
+        """Orders placed before the failure are awaited, withdrawn, and reported."""
+        account = FakeAccount(
+            {"a": {"status": "filled"}, "b": {"status": "new"}, "c": {}, "d": {}},
+            after_cancel={"b": {"status": "canceled", "filled_qty": "1.5"}},
+            unplaceable="c",
+        )
+
+        with pytest.raises(
+            UnfilledOrderError, match="^Placing failed after: a, b; .* in part: b$"
+        ) as error:
+            self.fill(alpaca, account, paper)
+
+        assert [order["id"] for order in error.value.orders] == ["a", "b"]
+        assert str(error.value.__cause__) == "insufficient buying power"
+        assert account.placed == ["a", "b"]
+        assert account.cancelled == ["b"]
+
+    @pytest.mark.parametrize("answer", ["filled", "accepted"])
+    def test_failed_placement_fails_the_call_when_the_others_fill(
+        self, alpaca: Any, answer: str
+    ) -> None:
+        """The missing order must show, and the fill before it must not be lost."""
+
+        def place(symbol: str) -> dict[str, str]:
+            if symbol == "b":
+                raise RuntimeError("insufficient buying power")
+            return {"id": symbol, "status": answer}
+
+        alpaca.get_order = lambda id: {"id": id, "status": "filled"}
+
+        with pytest.raises(
+            UnfilledOrderError, match="^Placing failed after: a$"
+        ) as error:
+            alpaca.fill_orders(["a", "b"], place)
+
+        assert [order["id"] for order in error.value.orders] == ["a"]
+
+    def test_failed_first_placement_raises_its_own_error(
+        self, alpaca: Any, fake_clock: list[float]
+    ) -> None:
+        """Nothing stands at the broker yet, so there is nothing to wait for."""
+        account = FakeAccount({"a": {}, "b": {}}, unplaceable="a")
+
+        with pytest.raises(RuntimeError, match="insufficient buying power"):
+            self.fill(alpaca, account)
+
+        assert account.placed == []
+        assert fake_clock == [0.0]
 
     def test_placed_order_is_logged_before_the_next_one(
         self, alpaca: Any, monkeypatch: pytest.MonkeyPatch

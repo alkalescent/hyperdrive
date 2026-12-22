@@ -21,7 +21,7 @@ load_dotenv(find_dotenv("config.env"))
 
 
 class UnfilledOrderError(TimeoutError):
-    """Raised when a live order does not fill in full.
+    """Raised when an order does not fill in full or cannot be placed after others.
 
     Attributes:
         orders: Orders that did fill, in full or in part. The broker holds these
@@ -110,6 +110,9 @@ class AlpacaEx(CEX):
         cancellations and returns whatever filled, since orders not filling
         outside market hours is expected there.
 
+        When an order cannot be placed, no further one is. The orders before it
+        are awaited in the same way, and then the call fails on either account.
+
         Args:
             symbols: Symbols to trade.
             func: Order function to call for each symbol.
@@ -121,12 +124,22 @@ class AlpacaEx(CEX):
 
         Raises:
             UnfilledOrderError: If a live order filled only in part, or was still
-                open at the deadline and did not fill before its cancellation.
+                open at the deadline and did not fill before its cancellation. On
+                either account, if an order could not be placed after others were.
         """
         ended: list[dict[str, Any]] = []
         pending: dict[str, dict[str, Any]] = {}
+        failure: Exception | None = None
         for symbol in symbols:
-            order = func(symbol, **kwargs)
+            try:
+                order = func(symbol, **kwargs)
+            except Exception as error:
+                if not (ended or pending):
+                    raise
+                # The orders before this one stand at the broker, so they are seen
+                # through before the call fails.
+                failure = error
+                break
             # Logged at once, so the order can be found if the run stops here.
             print(f"Order {order['id']} placed", flush=True)
             if order["status"] == "filled":
@@ -147,13 +160,15 @@ class AlpacaEx(CEX):
                 print(f"Order {id} was not cancelled: {error}")
         ended += self.await_orders(pending, C.ORDER_CANCEL_TIMEOUT)
 
-        filled = [order for order in ended if order["status"] == "filled"]
+        orders = [*ended, *pending.values()]
+        filled = [order for order in orders if order["status"] == "filled"]
         partial = [
             order
-            for order in [*ended, *pending.values()]
+            for order in orders
             if order["status"] != "filled" and float(order.get("filled_qty") or 0) > 0
         ]
         problems = {
+            "Placing failed after": {order["id"] for order in orders if failure},
             f"Cancelled orders unfilled after {timeout}s": late
             - {order["id"] for order in filled},
             "cancellation not confirmed": set(pending),
@@ -164,8 +179,8 @@ class AlpacaEx(CEX):
             for problem, ids in problems.items()
             if ids
         )
-        if message and not self.paper:
-            raise UnfilledOrderError(message, filled + partial)
+        if failure or (message and not self.paper):
+            raise UnfilledOrderError(message, filled + partial) from failure
         if message:
             print(message)
         return filled
