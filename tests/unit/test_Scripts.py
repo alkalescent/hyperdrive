@@ -1,8 +1,9 @@
 """Tests for import-safe multiprocessing script entry points."""
 
 import importlib
+import runpy
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import MagicMock, patch
@@ -305,6 +306,18 @@ def test_ohlc_worker_counts_an_empty_fetch_as_failed(
     assert result.startswith("[alpaca 1/1] AAPL: failed after ")
     assert result.endswith(f"s: {error}")
     alpaca.writer.update_csv.assert_not_called()
+
+
+@pytest.mark.parametrize("args", [[], ["00:00"]])
+def test_sleep_waits_no_longer_than_a_job_lives(
+    monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    """Wait for midnight by default, and leave time in the six hours of a job."""
+    monkeypatch.setattr("sys.argv", ["sleep.py", *args])
+    with patch.object(TimeTraveller, "sleep_until") as sleep_until:
+        runpy.run_path("scripts/sleep.py")
+
+    sleep_until.assert_called_once_with("00:00", max_wait=timedelta(hours=5))
 
 
 def test_update_api_import_has_no_runtime_state() -> None:

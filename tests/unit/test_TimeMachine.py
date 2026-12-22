@@ -3,6 +3,7 @@
 import re
 from datetime import UTC, datetime, timedelta
 from time import time
+from unittest.mock import patch
 
 import pytest
 
@@ -81,6 +82,35 @@ class TestTimeTraveller:
         traveller.sleep_until(sched.strftime(PRECISE_TIME_FMT))
         end = time()
         assert (end - start) < num_sec
+
+    @pytest.mark.parametrize(
+        ("start", "max_wait", "hours"),
+        [
+            ("2026-12-14 22:45", 5, 1.25),  # in time for midnight
+            ("2026-12-15 09:42", 5, 0),  # past midnight
+            ("2026-12-15 21:21", 5, 2.65),  # a day late, next midnight in reach
+            ("2026-12-15 15:55", 5, 0),  # next midnight out of reach
+            ("2026-12-15 15:55", None, 8 + 5 / 60),  # no limit
+        ],
+    )
+    def test_sleep_until_skips_a_wait_beyond_the_limit(
+        self, start: str, max_wait: int | None, hours: float
+    ) -> None:
+        """Test that a wait longer than max_wait returns at once."""
+        began = datetime.fromisoformat(start).replace(tzinfo=UTC)
+        slept: list[float] = []
+        limit = None if max_wait is None else timedelta(hours=max_wait)
+
+        with (
+            patch("hyperdrive.TimeMachine.datetime", wraps=datetime) as clock,
+            patch("hyperdrive.TimeMachine.sleep", side_effect=slept.append),
+        ):
+            clock.now.side_effect = lambda tz: (
+                began + timedelta(seconds=sum(slept))
+            ).astimezone(tz)
+            traveller.sleep_until("00:00", max_wait=limit)
+
+        assert sum(slept) == pytest.approx(hours * 3600)
 
     def test_get_delta_with_datetime(self) -> None:
         """Test get_delta with datetime objects instead of strings."""

@@ -209,7 +209,9 @@ class TimeTraveller:
         """
         return abs((t1 - t2).total_seconds())
 
-    def sleep_until(self, time: str, tz: tzinfo = UTC) -> None:
+    def sleep_until(
+        self, time: str, tz: tzinfo = UTC, max_wait: timedelta | None = None
+    ) -> None:
         """
         Sleep until the specified time in the given timezone.
 
@@ -218,6 +220,9 @@ class TimeTraveller:
                 A string representing the time to sleep until, e.g., '14:30'.
             tz (tzinfo):
                 The timezone to use for the time, defaults to UTC.
+            max_wait (timedelta | None):
+                Return at once when the time is further away than this.
+                None, the default, waits for as long as it takes.
 
         Returns:
             None: This function does not return anything.
@@ -231,6 +236,9 @@ class TimeTraveller:
         next_diff = self.get_diff(curr, next_sched)
 
         sched = next_sched if next_diff < prev_diff else prev_sched
+        if max_wait is not None and sched - curr > max_wait:
+            return
+
         diff = self.get_diff(curr, sched) if sched > curr else 0
 
         while diff > 0:
