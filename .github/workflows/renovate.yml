@@ -1,0 +1,59 @@
+# Renovate on this repository, run by its own Actions with the GitHub App's
+# token (README.md, Dependencies): daily (the 1st opens the month's pull
+# requests, other days rebase and merge), when Pull Request passes on one of
+# Renovate's branches (so a green pull request merges within minutes), and on
+# dispatch. Renovate merges a pull request itself once every check on its head
+# passes (renovate.json). Until the App's two secrets exist, the job ends at
+# once with a notice.
+name: Renovate
+
+on:
+  schedule:
+    - cron: "7 1 * * *"
+    # 8:07pm EST the day before. GitHub starts scheduled runs hours late here,
+    # so renovate.json opens pull requests on the whole 1st (UTC).
+  workflow_run:
+    workflows: [Pull Request]
+    types: [completed]
+    branches: ["renovate/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    name: Renovate
+    # A Pull Request run that failed, or one on a fork's branch, starts nothing.
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HAS_APP: ${{ secrets.RENOVATE_APP_ID != '' && secrets.RENOVATE_APP_PRIVATE_KEY != '' }}
+    steps:
+      - name: Wait for the App
+        if: ${{ env.HAS_APP != 'true' }}
+        run: echo "::notice title=Renovate::RENOVATE_APP_ID and RENOVATE_APP_PRIVATE_KEY are not set, so Renovate waits for the GitHub App (README.md, Dependencies)"
+      # A token for this repository alone (no owner or repositories given),
+      # with the App's permissions, revoked when the job ends.
+      - name: App token
+        id: token
+        if: ${{ env.HAS_APP == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.RENOVATE_APP_ID }}
+          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+      # The action passes every RENOVATE_ variable to Renovate's container.
+      - name: Renovate
+        if: ${{ env.HAS_APP == 'true' }}
+        uses: renovatebot/github-action@6ade2f452bcca36cb9f578a9ca21cb1f16894fa5 # v48.0.1
+        with:
+          token: ${{ steps.token.outputs.token }}
+        env:
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_ONBOARDING: "false"
+          RENOVATE_PLATFORM_COMMIT: enabled

@@ -2,6 +2,7 @@
 hyperdrive/_version.py
 *.env
 *.json
+!renovate.json
 .ipynb*
 *.ipynb
 *.pkl

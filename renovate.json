@@ -1,0 +1,107 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Monthly updates that Renovate merges itself once every check passes (README.md, Dependencies).",
+    "GitHub starts scheduled runs hours late here, so the window is the whole 1st (UTC). Both limits are 0: the default of 2 new PRs an hour could hold the rest for another month, and the default of 10 open at once counts PRs that wait for a person."
+  ],
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "schedule": ["* * 1 * *"],
+  "updateNotScheduled": true,
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "prHourlyLimit": 0,
+  "prConcurrentLimit": 0,
+  "platformAutomerge": false,
+  "automergeType": "pr",
+  "rebaseWhen": "behind-base-branch",
+  "commitMessageSuffix": "[skip release]",
+  "lockFileMaintenance": {
+    "enabled": true,
+    "automerge": false,
+    "schedule": ["* * 1 * *"],
+    "commitMessageAction": "Refresh uv.lock and the model stack",
+    "prBodyNotes": [
+      "Merge after a retraining: push these changes to a branch of another name, since the jobs that train the model hold credentials and skip Renovate's branches, and wait for Create Model and Optimize Portfolio to pass there."
+    ]
+  },
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "minimumReleaseAge": "7 days",
+    "commitMessageSuffix": "[SECURITY] #patch"
+  },
+  "packageRules": [
+    {
+      "description": "Every minor, patch, pin, and digest update in one PR, merged once its checks pass.",
+      "matchUpdateTypes": ["minor", "patch", "pin", "pinDigest", "digest"],
+      "groupName": "monthly updates",
+      "automerge": true
+    },
+    {
+      "description": "A version the range in pyproject.toml already allows moves in uv.lock alone, so the published ranges stay as they are.",
+      "matchManagers": ["pep621"],
+      "rangeStrategy": "update-lockfile"
+    },
+    {
+      "description": "plotly keeps the upper bound that pyproject.toml explains.",
+      "matchManagers": ["pep621"],
+      "matchPackageNames": ["plotly"],
+      "rangeStrategy": "in-range-only"
+    },
+    {
+      "description": "uv refreshes the lock file under its own seven days ([tool.uv] exclude-newer in pyproject.toml), which Renovate cannot age.",
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Each major in its own PR, never merged by Renovate.",
+      "matchUpdateTypes": ["major"],
+      "automerge": false
+    },
+    {
+      "description": "ruff and ty each in a PR of its own, since a new one can restyle code or report new findings, which would hold up the group.",
+      "matchPackageNames": ["ruff", "ty"],
+      "groupName": null
+    },
+    {
+      "description": "The packages behind the model and its backtest. AutoGluon and Python 3.11 cap them, and one version past a cap fails a whole update, so the lock refresh moves them together, as far as uv can, in a PR that a person merges after a retraining. A security update still opens a PR of its own, and a person merges that too.",
+      "matchPackageNames": [
+        "catboost",
+        "fastai",
+        "imbalanced-learn",
+        "lightgbm",
+        "llvmlite",
+        "numba",
+        "numpy",
+        "pandas",
+        "pyarrow",
+        "ray",
+        "scikit-learn",
+        "scipy",
+        "ta",
+        "torch",
+        "vectorbt",
+        "xgboost"
+      ],
+      "enabled": false,
+      "automerge": false
+    },
+    {
+      "description": "AutoGluon refuses a predictor that another version saved, so a bump leaves the stored model unreadable until a retraining under the new version passes. The dev group's pin holds the version in uv.lock. A new minor also raises the range in pyproject.toml, which reaches PyPI, so it releases as usual.",
+      "matchPackageNames": ["/^autogluon/"],
+      "groupName": "AutoGluon",
+      "automerge": false,
+      "commitMessageSuffix": "",
+      "prBodyNotes": [
+        "Merge with a model trained under this version: the scheduled jobs cannot load the stored one after the merge."
+      ]
+    },
+    {
+      "description": "Python's next minor, which AutoGluon supports later than its release, so its PR opens when a person ticks it on the Dependency Dashboard. It releases as usual, since requires-python reaches PyPI.",
+      "matchDepNames": ["python"],
+      "groupName": "Python",
+      "automerge": false,
+      "dependencyDashboardApproval": true,
+      "commitMessageSuffix": ""
+    }
+  ]
+}
