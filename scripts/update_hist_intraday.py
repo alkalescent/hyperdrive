@@ -25,7 +25,7 @@ def update_poly_intraday() -> None:
             hour = datetime.now().hour
         filenames: list[str] = []
         try:
-            filenames = poly.save_intraday(symbol=symbol, timeframe="30d", retries=1)
+            filenames = poly.save_intraday(symbol=symbol, timeframe="30d")
         except Exception as e:
             print(f"Polygon.io intraday update failed for {symbol}.")
             print(e)

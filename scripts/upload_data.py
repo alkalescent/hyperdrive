@@ -15,6 +15,6 @@ symbols = []
 if __name__ == "__main__":
     for symbol in symbols:
         store.upload_dir(path=f"data/intraday/polygon/{symbol}")
-        poly.save_intraday(symbol=symbol, timeframe="30d", retries=1)
+        poly.save_intraday(symbol=symbol, timeframe="30d")
     for symbol in to_download:
-        poly.save_intraday(symbol=symbol, timeframe="6300d", retries=1)
+        poly.save_intraday(symbol=symbol, timeframe="6300d")

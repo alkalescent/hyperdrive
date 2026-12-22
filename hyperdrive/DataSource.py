@@ -1228,45 +1228,39 @@ class Polygon(MarketData):
             min: Minute interval for data (default: 1).
             timeframe: Time range for data (default: "max").
             extra_hrs: Include extended hours data (default: False).
-            **kwargs: Additional arguments.
-            **kwargs: Must include 'symbol'. Optional 'min', 'timeframe', 'extra_hrs'.
+            **kwargs: Options for try_again, which requests each date.
 
         Returns:
-            Generator yielding DataFrames with intraday OHLC data.
+            Generator yielding DataFrames with intraday OHLC data. It raises
+            when a date still fails after its retries.
         """
 
-        def _get_intraday(
-            symbol: str,
-            min: int = 1,  # noqa: A002
-            timeframe: str = "max",
-            extra_hrs: bool = True,
-        ) -> Generator[pd.DataFrame, None, None]:
+        def _get_aggs(date: str) -> Any:
+            self.obey_free_limit(C.POLY_FREE_DELAY)
+            try:
+                return self.client.get_aggs(
+                    symbol,
+                    min,
+                    "minute",
+                    from_=date,
+                    to=date,
+                    adjusted=True,
+                    limit=C.POLY_MAX_AGGS_LIMIT,
+                )
+            finally:
+                self.log_api_call_time()
+
+        def _get_intraday() -> Generator[pd.DataFrame, None, None]:
             is_crypto = symbol.find("X%3A") == 0
             dates = self.traveller.dates_in_range(timeframe)
             if dates == []:
                 raise Exception(f"No dates in timeframe: {timeframe}.")
 
-            for _, date in enumerate(dates):
-                self.obey_free_limit(C.POLY_FREE_DELAY)
-                try:
-                    response = self.client.get_aggs(
-                        symbol,
-                        min,
-                        "minute",
-                        from_=date,
-                        to=date,
-                        adjusted=True,
-                        limit=C.POLY_MAX_AGGS_LIMIT,
-                    )
-                except (
-                    Exception
-                ):  # NoResultsError may not be available in all polygon versions
-                    # Weekends and holidays have no bars. Skip the date rather
-                    # than break the loop over the rest of the timeframe.
-                    continue
-                finally:
-                    self.log_api_call_time()
-                # get_aggs returns [] for a day without bars instead of raising
+            for date in dates:
+                # Retry here. Calling _get_intraday only builds the generator,
+                # so a retry around it would never see a failed request.
+                response = self.try_again(func=_get_aggs, date=date, **kwargs)
+                # get_aggs returns [] for a day without bars, such as a holiday
                 if not response:
                     continue
 
@@ -1291,14 +1285,7 @@ class Polygon(MarketData):
                 df = df[df[C.TIME].dt.strftime(C.DATE_FMT) == date]
                 yield df
 
-        return self.try_again(
-            func=_get_intraday,
-            symbol=symbol,
-            min=min,
-            timeframe=timeframe,
-            extra_hrs=extra_hrs,
-            **kwargs,
-        )
+        return _get_intraday()
 
 
 class LaborStats(MarketData):

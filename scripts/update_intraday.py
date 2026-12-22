@@ -15,9 +15,7 @@ def update_poly_intraday(symbols: list[str], counter: Any) -> None:
     for symbol in symbols:
         filenames: list[str] = []
         try:
-            filenames = polygon.save_intraday(
-                symbol=symbol, timeframe=FEW_DAYS, retries=1
-            )
+            filenames = polygon.save_intraday(symbol=symbol, timeframe=FEW_DAYS)
             with counter.get_lock():
                 counter.value += 1
         except Exception as error:

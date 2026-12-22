@@ -1420,6 +1420,36 @@ class TestPolygonIntraday:
             [dates[2]],
         ]
 
+    def test_get_intraday_retries_a_failed_request(
+        self, polygon: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a date is requested again, within the rate limit, when it fails."""
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", lambda delay: None)
+        polygon.obey_free_limit = MagicMock()
+        polygon.traveller.dates_in_range = lambda timeframe: [
+            "2024-03-11",
+            "2024-03-12",
+        ]
+        get_aggs = polygon.client.get_aggs
+        get_aggs.side_effect = [ConnectionError("reset"), [], []]
+
+        assert list(polygon.get_intraday(symbol="AAPL")) == []
+
+        requested = [request.kwargs["from_"] for request in get_aggs.call_args_list]
+        assert requested == ["2024-03-11", "2024-03-11", "2024-03-12"]
+        assert polygon.obey_free_limit.call_count == 3
+
+    def test_get_intraday_raises_when_a_date_keeps_failing(
+        self, polygon: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test an outage is not taken for a run of holidays."""
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", lambda delay: None)
+        polygon.obey_free_limit = MagicMock()
+        polygon.client.get_aggs.side_effect = ConnectionError("reset")
+
+        with pytest.raises(ConnectionError):
+            list(polygon.get_intraday(symbol="AAPL", timeframe="2d"))
+
 
 class TestAlpacaDataOHLC:
     """Unit tests for AlpacaData OHLC methods."""

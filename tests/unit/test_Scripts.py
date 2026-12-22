@@ -140,10 +140,11 @@ def test_recent_worker_owns_provider(
     save_name: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Construct recent-data providers inside their worker functions."""
+    """Construct recent-data providers inside their workers, and allow a retry."""
     module = load_script(module_name)
     monkeypatch.setenv("POLYGON", "token")
     monkeypatch.setattr(module.C, "CI", False)
+    monkeypatch.setattr(module.C, "TEST", False)
     provider = MagicMock(provider="polygon")
     getattr(provider, save_name).return_value = (
         [] if save_name == "save_intraday" else ""
@@ -154,7 +155,9 @@ def test_recent_worker_owns_provider(
         getattr(module, worker_name)(["AAPL"], counter)
 
     provider_class.assert_called_once()
-    getattr(provider, save_name).assert_called_once()
+    save = getattr(provider, save_name)
+    save.assert_called_once()
+    assert save.call_args.kwargs.get("retries", C.DEFAULT_RETRIES) > 1
     assert counter.value == 1
 
 
