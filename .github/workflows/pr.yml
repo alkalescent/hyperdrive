@@ -142,6 +142,8 @@ jobs:
       uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
       with:
         repository-url: https://test.pypi.org/legacy/
+        # A rerun builds the same commit under the same version again
+        skip-existing: true
         # Uses OIDC trusted publishing - configure at:
         # https://test.pypi.org/manage/account/publishing/
     
