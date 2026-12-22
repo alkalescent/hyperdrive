@@ -1,0 +1,21 @@
+name: Set up Python and uv
+description: Install the Python version and the uv release that the jobs share
+
+inputs:
+  python-version:
+    description: Python version to install, the one in .python-version by default
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+        # Renovate keeps this file current. The action warns if both are set.
+        python-version-file: ${{ !inputs.python-version && '.python-version' || '' }}
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false

@@ -49,6 +49,17 @@ def test_scheduled_minutes_are_in_range(name: str) -> None:
         assert all(int(number) < 60 for number in re.findall(r"\d+", minutes))
 
 
+def test_actions_are_pinned_to_a_commit() -> None:
+    """A tag can move to other code, so only this repository's actions have no hash."""
+    files = Path(".github").glob("*/**/*.yml")
+    text = "\n".join(path.read_text(encoding="utf-8") for path in files)
+    uses = set(re.findall(r"uses: (\S+)", text))
+    pinned = {name for name in uses if re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", name)}
+    assert uses - pinned == {"./.github/actions/setup", "./.github/workflows/test.yml"}
+    # Only the setup action names this one, so its file was read too.
+    assert "astral-sh/setup-uv" in {name.split("@")[0] for name in pinned}
+
+
 class TestWorkFlow:
     """Tests for the Flow workflow management class."""
 

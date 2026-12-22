@@ -514,8 +514,7 @@ class TestOptimizeWorkflow:
         """Test the guard follows the install and comes before the trading steps."""
         assert list(load_steps()) == [
             "Checkout repo",
-            "Set up Python",
-            "Install uv",
+            "Set up Python and uv",
             "Install dependencies",
             "Check market clock",
             "Decrypt script",
@@ -579,10 +578,6 @@ class TestOptimizeWorkflow:
         start = day.replace(hour=int(hour), minute=int(minute), tzinfo=UTC)
         assert start.astimezone(timezone("America/New_York")).time() >= time(9, 30)
 
-    def test_permissions_and_pins_are_kept(self) -> None:
-        """Test the read-only token and the commit-pinned actions are unchanged."""
+    def test_permissions_are_kept(self) -> None:
+        """Test the workflow's token can only read."""
         assert load_workflow()["permissions"] == {"contents": "read"}
-        pinned = [step["uses"] for step in load_steps().values() if "uses" in step]
-        assert len(pinned) == 3
-        for uses in pinned:
-            assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", uses), uses
