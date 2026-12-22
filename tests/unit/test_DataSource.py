@@ -1128,7 +1128,7 @@ class TestPolygonIntraday:
         def get_aggs(*args: Any, from_: str, **kwargs: Any) -> list[Bar]:
             requested.append(from_)
             if from_ == dates[1]:
-                return []  # what polygon-api-client returns for a day without bars
+                return []  # what massive returns for a day without bars
             # 17:00 UTC falls on the same date in New York
             bar_time = datetime.strptime(from_, C.DATE_FMT).replace(hour=17, tzinfo=UTC)
             return [Bar(int(bar_time.timestamp() * 1000))]

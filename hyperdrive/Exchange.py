@@ -70,10 +70,13 @@ class AlpacaEx(CEX):
         self.paper = paper or C.TEST
         self.base = f"https://{'paper-' if self.paper else ''}api.alpaca.markets"
         self.version = "v2"
-        self.token = os.environ.get("ALPACA_PAPER") if self.paper else token
-        self.secret = os.environ.get("ALPACA_PAPER_SECRET") if self.paper else secret
-        if not (self.token and self.secret):
+        if self.paper:
+            token = os.environ.get("ALPACA_PAPER")
+            secret = os.environ.get("ALPACA_PAPER_SECRET")
+        if not (token and secret):
             raise Exception("missing Alpaca credentials")
+        self.token = token
+        self.secret = secret
 
     def fill_orders(
         self,

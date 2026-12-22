@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Generate QR codes for donation addresses from README.md."""
 
-import hashlib
 import re
 import sys
 from io import BytesIO
 from pathlib import Path
 
 import qrcode
+from PIL import Image
 
 
 def parse_addresses(readme: Path) -> dict[str, str]:
@@ -33,6 +33,18 @@ def parse_addresses(readme: Path) -> dict[str, str]:
     return addresses
 
 
+def is_same_image(path: Path, content: bytes) -> bool:
+    """Compare the pixels of a saved image with those of new PNG bytes.
+
+    Pillow releases can compress the same image into different bytes.
+    """
+    try:
+        with Image.open(path) as saved, Image.open(BytesIO(content)) as new:
+            return saved == new
+    except OSError:  # a damaged file counts as different
+        return False
+
+
 def generate_qr_image(data: str, output_path: Path) -> bool:
     """Generate a deterministic QR code image.
 
@@ -55,13 +67,10 @@ def generate_qr_image(data: str, output_path: Path) -> bool:
     buffer = BytesIO()
     img.save(buffer, format="PNG")
     new_content = buffer.getvalue()
-    new_hash = hashlib.sha256(new_content).hexdigest()
 
-    # Check if file exists and has same content
-    if output_path.exists():
-        existing_hash = hashlib.sha256(output_path.read_bytes()).hexdigest()
-        if existing_hash == new_hash:
-            return False  # No change needed
+    # Check if file exists and shows the same code
+    if output_path.exists() and is_same_image(output_path, new_content):
+        return False  # No change needed
 
     # Write the new image
     output_path.parent.mkdir(parents=True, exist_ok=True)

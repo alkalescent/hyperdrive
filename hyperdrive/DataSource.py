@@ -18,7 +18,7 @@ from typing import Any
 import pandas as pd
 import requests
 from dotenv import find_dotenv, load_dotenv
-from polygon import RESTClient
+from massive import RESTClient
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.common.by import By
@@ -896,12 +896,13 @@ class AlpacaData(MarketData):
         token = token or os.environ.get("ALPACA")
         secret = secret or os.environ.get("ALPACA_SECRET")
         self.base = "https://data.alpaca.markets"
-        self.token = os.environ.get("ALPACA_PAPER") if paper or C.TEST else token
-        self.secret = (
-            os.environ.get("ALPACA_PAPER_SECRET") if paper or C.TEST else secret
-        )
-        if not (self.token and self.secret):
+        if paper or C.TEST:
+            token = os.environ.get("ALPACA_PAPER")
+            secret = os.environ.get("ALPACA_PAPER_SECRET")
+        if not (token and secret):
             raise Exception("missing Alpaca credentials")
+        self.token = token
+        self.secret = secret
         self.provider = "alpaca"
         self.free = free
 
@@ -934,7 +935,7 @@ class AlpacaData(MarketData):
                 "bars",
             ]
             url = "/".join(parts)
-            pre_params = {
+            pre_params: dict[str, Any] = {
                 "symbols": symbol,
                 "timeframe": "1D",
                 "start": start,
@@ -1236,9 +1237,7 @@ class Polygon(MarketData):
                         adjusted=True,
                         limit=C.POLY_MAX_AGGS_LIMIT,
                     )
-                except (
-                    Exception
-                ):  # NoResultsError may not be available in all polygon versions
+                except Exception:
                     # Weekends and holidays have no bars. Skip the date rather
                     # than break the loop over the rest of the timeframe.
                     continue
