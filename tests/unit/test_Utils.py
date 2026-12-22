@@ -1,5 +1,7 @@
 """Tests for the Utils module."""
 
+import os
+
 import pytest
 
 from hyperdrive import Constants as C
@@ -20,8 +22,10 @@ class Source:
     """An object that reaches the attribute through another one."""
 
     def __init__(self) -> None:
-        """Hold a store and a plain value."""
+        """Hold a store, a module, and plain values, as the brokers do."""
+        self.api = os
         self.provider = "polygon"
+        self.free = True
         self.store = Bucket()
 
 
