@@ -134,9 +134,6 @@ class Historian:
                 prev_period = curr_period
                 prev_symbols = top_symbols
 
-        # Forward fill positions to maintain holdings
-        positions = positions.ffill().fillna(0)
-
         # Convert to orders format
         portfolio = vbt.Portfolio.from_orders(
             close=close, size=positions, freq="D", init_cash=0, group_by=True
