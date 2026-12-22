@@ -123,8 +123,8 @@ class Historian:
                     positions.loc[day, symbol] = -size
                     holdings["cash"] += close.loc[day][symbol] * size
                     del holdings[symbol]
-                # Buy new positions for the top symbols
-                notional = holdings["cash"] / len(plus)
+                # Buy new positions for the top symbols, if any are new
+                notional = holdings["cash"] / len(plus) if plus else 0
                 for symbol in plus:
                     size = notional / close.loc[day][symbol]
                     positions.loc[day, symbol] = size
