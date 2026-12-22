@@ -667,6 +667,37 @@ class TestFileReader:
         # Should contain data from both old and new
         assert len(result) >= len(new_data)
 
+    def test_update_df_returns_rows_in_date_order(
+        self, reader: FileReader, tmp_path: Path
+    ) -> None:
+        """Test new rows go before stored ones that are later, such as forecasts."""
+        path = tmp_path / "s2f.csv"
+        stored = {"2026-12-20": 55.1, "2026-12-21": 55.2, "2030-01-01": 120.0}
+        rows = "".join(f"{day},{ratio}\n" for day, ratio in stored.items())
+        path.write_text(f"{C.TIME},{C.RATIO}\n{rows}")
+        new = pd.DataFrame(
+            {C.TIME: ["2026-12-21", "2026-12-22"], C.RATIO: [56.2, 56.3]}
+        )
+
+        merged = reader.update_df(str(path), new, C.TIME, C.DATE_FMT)
+
+        days = ["2026-12-20", "2026-12-21", "2026-12-22", "2030-01-01"]
+        expected = pd.DataFrame({C.TIME: days, C.RATIO: [55.1, 56.2, 56.3, 120.0]})
+        pd.testing.assert_frame_equal(merged, expected)
+
+    def test_update_df_keeps_the_order_within_a_date(
+        self, reader: FileReader, tmp_path: Path
+    ) -> None:
+        """Test two dividends of one day do not change places from run to run."""
+        path = tmp_path / "AAPL.csv"
+        days = pd.date_range("2016-01-01", periods=30, freq="QS").repeat(2)
+        pd.DataFrame({C.EX: days, C.DIV: range(60)}).to_csv(path, index=False)
+        new = pd.DataFrame({C.EX: ["2026-12-22"], C.DIV: [60]})
+
+        merged = reader.update_df(str(path), new, C.EX, C.DATE_FMT)
+
+        assert merged[C.DIV].tolist() == list(range(61))
+
     def test_update_df_empty_old(
         self, reader: FileReader, writer: FileWriter, tmp_path: Path
     ) -> None:

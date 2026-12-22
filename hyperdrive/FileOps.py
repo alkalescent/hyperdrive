@@ -159,7 +159,8 @@ class FileReader:
                 against the failure budget of the script that called it.
 
         Returns:
-            Merged DataFrame with new entries taking precedence.
+            Merged DataFrame in the order of ``column``, with new entries taking
+            precedence.
         """
         old = self.load_csv(filename)
         if missing_ok and new.empty and column not in new:
@@ -170,7 +171,10 @@ class FileReader:
             new[column] = pd.to_datetime(new[column])
             # preference to new entries over old
             old = old[~old[column].isin(new[column])]
-            new = pd.concat([old, new], ignore_index=True)
+            # Some stored rows are later than the new ones, such as forecasts.
+            new = pd.concat([old, new]).sort_values(
+                column, kind="stable", ignore_index=True
+            )
         if save_fmt:
             new[column] = pd.to_datetime(new[column]).dt.strftime(save_fmt)
         return new
