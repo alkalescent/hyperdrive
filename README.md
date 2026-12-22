@@ -104,8 +104,8 @@ from DataSource import Polygon, MarketData
 
 # Polygon API token loaded as an environment variable (os.environ['POLYGON'])
 
-symbol = 'TSLA'
-timeframe = '7d'
+symbol = "TSLA"
+timeframe = "7d"
 
 md = MarketData()
 poly = Polygon()
@@ -143,8 +143,8 @@ from DataSource import MarketData
 hist = Historian()
 md = MarketData()
 
-symbol = 'TSLA'
-timeframe = '1y'
+symbol = "TSLA"
+timeframe = "1y"
 
 df = md.get_ohlc(symbol=symbol, timeframe=timeframe)
 
@@ -153,21 +153,29 @@ signals = hist.get_optimal_signals(df[C.CLOSE])
 my_strat = hist.from_signals(df[C.CLOSE], signals)
 
 metrics = [
-    'Total Return [%]', 'Benchmark Return [%]',
-    'Max Drawdown [%]', 'Max Drawdown Duration',
-    'Total Trades', 'Win Rate [%]', 'Avg Winning Trade [%]',
-    'Avg Losing Trade [%]', 'Profit Factor',
-    'Expectancy', 'Sharpe Ratio', 'Calmar Ratio',
-    'Omega Ratio', 'Sortino Ratio'
+    "Total Return [%]",
+    "Benchmark Return [%]",
+    "Max Drawdown [%]",
+    "Max Drawdown Duration",
+    "Total Trades",
+    "Win Rate [%]",
+    "Avg Winning Trade [%]",
+    "Avg Losing Trade [%]",
+    "Profit Factor",
+    "Expectancy",
+    "Sharpe Ratio",
+    "Calmar Ratio",
+    "Omega Ratio",
+    "Sortino Ratio",
 ]
 
 holding_stats = holding.stats()[metrics]
 my_strat_stats = my_strat.stats()[metrics]
 
-print(f'Buy and Hold Strat\n{"-"*42}')
+print(f"Buy and Hold Strat\n{'-' * 42}")
 print(holding_stats)
 
-print(f'My Strategy\n{"-"*42}')
+print(f"My Strategy\n{'-' * 42}")
 print(my_strat_stats)
 
 # holding.plot()
@@ -236,7 +244,7 @@ from Exchange import Binance
 bn = Binance()
 
 # use 45% of your USD account balance to buy BTC
-order = bn.order('BTC', 'USD', 'BUY', 0.45)
+order = bn.order("BTC", "USD", "BUY", 0.45)
 
 pprint(order)
 ```

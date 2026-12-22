@@ -65,6 +65,7 @@ def get_dividends(self, **kwargs):
     def _get_dividends(symbol, timeframe="max"):
         self.obey_free_limit(C.POLY_FREE_DELAY)
         ...
+
     return self.try_again(func=_get_dividends, **kwargs)
 ```
 
