@@ -131,12 +131,12 @@ def nasdaq_ndx_payload(
     }
 
 
-# 144 blocks a day. The reward halves 100 days before the last one, and the
-# difficulty doubles for the last ten.
+# 144 blocks a day. Block 840,000, which halves the reward, is the last of the
+# 500th day, and the difficulty doubles for the last ten.
 SAMPLE_BITCOIN_DAYS = pd.DataFrame(
     {
         C.TIME: pd.date_range("2022-12-08", periods=600, freq="D"),
-        C.BLOCKS: [840_000 + 144 * day for day in range(-499, 101)],
+        C.BLOCKS: [840_001 + 144 * day for day in range(-499, 101)],
         C.BITS: [0x1800FFFF] * 590 + [0x177FFF80] * 10,
     }
 )
@@ -1098,13 +1098,13 @@ class TestBitcoinData:
         assert df[C.TIME].iloc[0] == SAMPLE_BITCOIN_DAYS[C.TIME].iloc[365]
 
         # 100 days before the halving, every block of the year paid 6.25.
-        stock = 19_687_500 - 100 * 144 * 6.25 - 1_000_000
+        stock = 19_687_500 - 14_399 * 6.25 - 1_000_000
         price = np.exp(-1.84) * (stock / (365 * 144 * 6.25)) ** 3.36
         assert df[C.RATIO].iloc[-201] == pytest.approx(price)
 
-        # 100 days after it, 100 days of the year paid half of that.
-        stock = 19_687_500 + 100 * 144 * 3.125 - 1_000_000
-        flow = 265 * 144 * 6.25 + 100 * 144 * 3.125
+        # 100 days after it, 14,401 blocks of the year paid half of that.
+        stock = 19_687_500 + 14_401 * 3.125 - 1_000_000
+        flow = (365 * 144 - 14_401) * 6.25 + 14_401 * 3.125
         price = np.exp(-1.84) * (stock / flow) ** 3.36
         assert df[C.RATIO].iloc[-1] == pytest.approx(price)
 
@@ -1119,6 +1119,23 @@ class TestBitcoinData:
         assert waits["2024-07-29"] == 1358
         assert waits["2024-04-20"] == 1458
         assert (waits["2024-04-20":].diff().dropna() == -1).all()
+
+    def test_halving_pace(self, bitcoin: Any) -> None:
+        """Expect the next halving at the pace of the last 365 days."""
+        days = SAMPLE_BITCOIN_DAYS.copy()
+        days.loc[days.index[-1], C.BLOCKS] += 2 * 365
+        bitcoin.client.get_days.side_effect = days.copy
+        # The 194,870 blocks left take 1,334.7 days at 146 a day.
+        assert bitcoin.get_s2f_ratio()[C.HALVING].iloc[-1] == 1334
+
+    def test_halving_eve(self, bitcoin: Any) -> None:
+        """Count a day that ends one block short of the halving as the eve."""
+        days = SAMPLE_BITCOIN_DAYS.copy()
+        days[C.BLOCKS] -= 1
+        bitcoin.client.get_days.side_effect = days.copy
+        waits = bitcoin.get_s2f_ratio().set_index(C.TIME)[C.HALVING]
+        assert waits["2024-04-20"] == 0
+        assert waits["2024-04-21"] == 1457
 
     def test_get_diff_ribbon(self, bitcoin: Any) -> None:
         """Average the difficulty of the days up to each one."""

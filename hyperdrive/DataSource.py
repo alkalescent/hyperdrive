@@ -30,7 +30,6 @@ from polygon import RESTClient
 # from selenium.webdriver.support.ui import WebDriverWait
 from . import Constants as C
 from .Bitcoin import (
-    BLOCKS_PER_DAY,
     DAY,
     HALVING_BLOCKS,
     HASHES_PER_DIFFICULTY,
@@ -1400,11 +1399,13 @@ class BitcoinData(MarketData):
             stock_to_flow = (supply - S2F_LOST_COINS) / supply.diff(365)
             df[C.RATIO] = np.exp(S2F_INTERCEPT) * stock_to_flow**S2F_EXPONENT
 
-            # The next halving's day is an estimate, at the pace the difficulty
-            # rule aims for. The days of the earlier ones are known.
-            blocks_left = HALVING_BLOCKS - blocks.iloc[-1] % HALVING_BLOCKS
-            days_left = pd.Timedelta(days=np.ceil(blocks_left / BLOCKS_PER_DAY))
-            halvings = days.where((blocks // HALVING_BLOCKS).diff() > 0)
+            # The next halving's day is an estimate, at the pace of the last 365
+            # days. The days of the earlier ones are known.
+            height = blocks - 1
+            blocks_left = HALVING_BLOCKS - height.iloc[-1] % HALVING_BLOCKS
+            pace = blocks.diff(365).iloc[-1] / 365
+            days_left = pd.Timedelta(days=np.ceil(blocks_left / pace))
+            halvings = days.where((height // HALVING_BLOCKS).diff() > 0)
             next_halving = halvings.shift(-1).bfill().fillna(days.iloc[-1] + days_left)
             df[C.HALVING] = (next_halving - days).dt.days - 1
 
