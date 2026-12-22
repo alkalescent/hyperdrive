@@ -313,6 +313,16 @@ class TestStore:
         ]
         assert sorted(saved) == ["data/ohlc/AAPL.csv", "data/symbols.csv"]
 
+    def test_download_dir_raises_for_a_file_it_cannot_fetch(
+        self, store: Store, s3_bucket: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a partial directory, such as half a model, is not taken as whole."""
+        listed = ["data/symbols.csv", "data/deleted_since.csv"]
+        monkeypatch.setattr(store, "get_keys", lambda path: listed)
+
+        with pytest.raises(ClientError):
+            store.download_dir("data/")
+
     def test_download_dir_rejects_key_outside_working_dir(
         self,
         store: Store,

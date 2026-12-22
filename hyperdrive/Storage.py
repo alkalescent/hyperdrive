@@ -184,6 +184,7 @@ class Store:
 
         Raises:
             ValueError: If a listed key resolves outside the working directory.
+            ClientError: If a listed key cannot be downloaded.
         """
         keys = self.get_keys(path)
         # Listed keys come from the bucket and become local paths, so check
@@ -195,7 +196,8 @@ class Store:
                     f"S3 key {key!r} resolves outside the working directory"
                 )
         with ThreadPoolExecutor() as executor:
-            list(executor.map(self.key_exists, keys, [True] * len(keys)))
+            # Consume the iterator so a failed download raises.
+            list(executor.map(self.download_file, keys))
 
     def copy_object(self, src: str, dst: str) -> None:
         """Copy an object within S3.
