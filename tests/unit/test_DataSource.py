@@ -836,6 +836,28 @@ class TestLaborStats:
 
         assert labor_stats.token not in str(error.value)
 
+    def test_get_unemployment_rate_skips_a_month_without_a_rate(
+        self, labor_stats: Any, mock_bls_api: responses.RequestsMock
+    ) -> None:
+        """Test the dash BLS gives for a month it did not survey is left out."""
+        months = [("M11", "4.5"), ("M10", "-"), ("M09", "4.4")]
+        data = [{"year": "2025", "period": m, "value": value} for m, value in months]
+        mock_bls_api.replace(
+            responses.POST,
+            "https://api.bls.gov/publicAPI/v2/timeseries/data",
+            json={
+                "status": "REQUEST_SUCCEEDED",
+                "Results": {"series": [{"data": data}]},
+            },
+        )
+
+        df = labor_stats.get_unemployment_rate(timeframe="max", retries=1)
+
+        assert df.to_dict("list") == {
+            C.TIME: ["2025-09", "2025-11"],
+            C.UN_RATE: [4.4, 4.5],
+        }
+
     def test_get_unemployment_rate_uses_request_timeout(self, labor_stats: Any) -> None:
         """Bound BLS requests so a stalled connection cannot hang the job."""
         data = [{"year": "2024", "period": "M01", "value": "3.7"}]

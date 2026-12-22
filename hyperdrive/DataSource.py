@@ -1342,7 +1342,8 @@ class LaborStats(MarketData):
                 )
 
             data = response.json()["Results"]["series"][0]["data"]
-            df = pd.DataFrame(data)
+            # A month that BLS did not survey has the value "-"
+            df = pd.DataFrame([month for month in data if month["value"] != "-"])
             df["time"] = df["year"] + "-" + df["period"].str.slice(start=1)
 
             df = self.standardize_unemployment(df)
