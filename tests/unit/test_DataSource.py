@@ -1576,6 +1576,26 @@ class TestMarketDataIntraday:
         result = market_data.save_intraday(symbol="AAPL")
         assert len(result) == 1
 
+    def test_save_intraday_skips_a_day_without_bars(
+        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
+    ) -> None:
+        """Test an empty day does not keep the next one from being saved."""
+        market_data.get_intraday = lambda **kw: [
+            pd.DataFrame({C.TIME: pd.date_range(start, periods=bars, freq="1min")})
+            for start, bars in [
+                ("2024-01-02 09:30", 5),
+                ("2024-01-03 09:30", 0),
+                ("2024-01-04 09:30", 5),
+            ]
+        ]
+        market_data.finder.get_intraday_path = lambda s, d, p: str(tmp_path / d)
+        mock_file_ops["reader"].update_df.side_effect = lambda f, df, *args: df
+        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
+
+        saved = market_data.save_intraday(symbol="AAPL")
+
+        assert [Path(name).name for name in saved] == ["2024-01-02", "2024-01-04"]
+
     def test_obey_free_limit_with_delay(self, market_data: Any) -> None:
         """Test obey_free_limit when delay is needed."""
         from time import time
