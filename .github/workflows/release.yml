@@ -34,7 +34,6 @@ jobs:
     permissions:
       contents: write  # Needed to push the version tag
     outputs:
-      new_version: ${{ steps.version.outputs.new_tag }}
       tag_name: ${{ steps.version.outputs.new_tag }}
       pypi_version: ${{ steps.set-version.outputs.pypi_version }}
     
@@ -118,10 +117,6 @@ jobs:
       contents: write  # Needed to create the release
     
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        ref: master
-    
     - name: Create Release
       uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
       with:
@@ -139,7 +134,6 @@ jobs:
           ```
         generate_release_notes: true
         draft: false
-        prerelease: ${{ contains(needs.version.outputs.new_version, 'alpha') || contains(needs.version.outputs.new_version, 'beta') || contains(needs.version.outputs.new_version, 'rc') }}
 
   smoke-pypi:
     name: Smoke PyPI
