@@ -8,6 +8,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+  # By default a newer run replaces the one that waits. If the newer merge has
+  # [skip release], the release that waited would never be published.
+  queue: max
+
 jobs:
   test:
     name: Test

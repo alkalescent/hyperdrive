@@ -23,17 +23,22 @@ SCHEDULED = [
 ]
 
 
-@pytest.mark.parametrize("name", SCHEDULED)
-def test_scheduled_runs_never_overlap(name: str) -> None:
+@pytest.mark.parametrize("name", [*SCHEDULED, "release"])
+def test_runs_never_overlap(name: str) -> None:
     """A late or manual run waits for the one in progress, and cancels nothing.
 
     Two runs would place the same orders, share one API rate limit, or write the
-    same files.
+    same files. Two releases could give the older commit the higher version.
     """
     concurrency = WORKFLOWS[name]["concurrency"]
     # Either way, one group for the whole workflow
     assert concurrency["group"] in {"${{ github.workflow }}", name}
     assert concurrency["cancel-in-progress"] is False
+
+
+def test_every_waiting_release_is_kept() -> None:
+    """By default a newer run replaces the waiting one, and it may publish nothing."""
+    assert WORKFLOWS["release"]["concurrency"]["queue"] == "max"
 
 
 @pytest.mark.parametrize("name", SCHEDULED)
