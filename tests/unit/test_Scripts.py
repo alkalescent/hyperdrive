@@ -1,4 +1,4 @@
-"""Tests for import-safe multiprocessing script entry points."""
+"""Tests for the entry points in scripts/."""
 
 import importlib
 import runpy
@@ -15,22 +15,19 @@ from hyperdrive import Constants as C
 from hyperdrive.TimeMachine import TimeTraveller
 from hyperdrive.Workflow import Flow
 
-RECENT_SCRIPTS = [
-    ("scripts.update_dividends", "update_poly_dividends", "save_dividends"),
-    ("scripts.update_splits", "update_poly_splits", "save_splits"),
-    ("scripts.update_intraday", "update_poly_intraday", "save_intraday"),
-]
+RECENT = {"timeframe": "3m", "retries": C.DEFAULT_RETRIES}
 
-HISTORICAL_SCRIPTS = [
-    # Of 100 symbols, two scripts find the last one outside the stored list: a
-    # coin for the minute bars, a Nasdaq 100 member for the daily prices.
-    ("scripts.update_hist_dividends", "Polygon", "save_dividends", "max", 100),
-    ("scripts.update_hist_intraday", "Polygon", "save_intraday", "30d", 99),
-    ("scripts.update_hist_ohlc", "AlpacaData", "save_ohlc", "10y", 99),
-    ("scripts.update_hist_splits", "Polygon", "save_splits", "max", 100),
+# Script, provider, method and its options, and how many of 100 symbols the
+# stored list holds. The last one can be a coin or a member of the Nasdaq 100.
+UPDATE_SCRIPTS = [
+    ("update_dividends", "Polygon", "save_dividends", RECENT, 100),
+    ("update_splits", "Polygon", "save_splits", RECENT, 100),
+    ("update_intraday", "Polygon", "save_intraday", {"timeframe": "3d"}, 99),
+    ("update_hist_dividends", "Polygon", "save_dividends", {"timeframe": "max"}, 100),
+    ("update_hist_splits", "Polygon", "save_splits", {"timeframe": "max"}, 100),
+    ("update_hist_intraday", "Polygon", "save_intraday", {"timeframe": "30d"}, 99),
+    ("update_hist_ohlc", "AlpacaData", "save_ohlc", {"timeframe": "10y"}, 99),
 ]
-
-ALL_SCRIPTS = [case[0] for case in [*RECENT_SCRIPTS, *HISTORICAL_SCRIPTS]]
 
 
 class Counter:
@@ -50,86 +47,35 @@ def load_script(name: str) -> ModuleType:
     return importlib.import_module(name)
 
 
-@pytest.mark.parametrize("module_name", ALL_SCRIPTS)
-def test_script_import_has_no_runtime_state(module_name: str) -> None:
+@pytest.mark.parametrize("name", [*(case[0] for case in UPDATE_SCRIPTS), "update_ohlc"])
+def test_script_import_has_no_runtime_state(name: str) -> None:
     """Keep clients, symbol scopes, counters, and processes out of imports."""
-    module = load_script(module_name)
+    module = load_script(f"scripts.{name}")
 
     for runtime_name in ("alpc", "counter", "p1", "p2", "poly", "symbols"):
         assert runtime_name not in vars(module)
 
 
-@pytest.mark.parametrize("module_name", [case[0] for case in RECENT_SCRIPTS])
-def test_recent_main_uses_spawn(module_name: str) -> None:
-    """Build recent-data workers and counters from the spawn context."""
-    module = load_script(module_name)
-    stocks = ["AAPL", "MSFT"]
-    market = MagicMock()
-    market.get_symbols.return_value = stocks
-    context = MagicMock()
-    context.Value.return_value.value = 100
-    provider = patch.object(module, "Polygon")
-
-    with (
-        patch.object(module, "MarketData", return_value=market),
-        patch.object(module, "get_context", return_value=context) as get_context,
-        provider as provider_class,
-    ):
-        result = module.main()
-
-    get_context.assert_called_once_with("spawn")
-    context.Value.assert_called_once_with("i", 0)
-    context.Process.return_value.start.assert_called_once_with()
-    context.Process.return_value.join.assert_called_once_with()
-    provider_class.assert_not_called()
-    assert result == 0
-    process_symbols = context.Process.call_args.kwargs["args"][0]
-    expected = (
-        stocks + module.POLY_CRYPTO_SYMBOLS if "intraday" in module_name else stocks
-    )
-    assert process_symbols == expected
-
-
-@pytest.mark.parametrize("module_name", [case[0] for case in RECENT_SCRIPTS])
-@pytest.mark.parametrize(("updated", "exit_code"), [(95, 0), (94, 1)])
-def test_recent_main_fails_when_symbols_are_missed(
-    module_name: str, updated: int, exit_code: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fail a run that updates less than 95% of its symbols."""
-    module = load_script(module_name)
-    monkeypatch.setattr(module, "POLY_CRYPTO_SYMBOLS", [], raising=False)
-    market = MagicMock()
-    market.get_symbols.return_value = [f"S{index}" for index in range(100)]
-    context = MagicMock()
-    context.Value.return_value.value = updated
-
-    with (
-        patch.object(module, "MarketData", return_value=market),
-        patch.object(module, "get_context", return_value=context),
-    ):
-        assert module.main() == exit_code
-
-
 @pytest.mark.parametrize(
-    ("module_name", "provider_name", "save_name", "timeframe", "stocks"),
-    HISTORICAL_SCRIPTS,
+    ("name", "provider_name", "save_name", "options", "stocks"), UPDATE_SCRIPTS
 )
 @pytest.mark.parametrize(("missed", "exit_code"), [(5, 0), (6, 1), (100, 1)])
-def test_historical_main_fails_when_symbols_are_missed(
-    module_name: str,
+def test_update_fails_when_symbols_are_missed(
+    name: str,
     provider_name: str,
     save_name: str,
-    timeframe: str,
+    options: dict[str, str | int],
     stocks: int,
     missed: int,
     exit_code: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Try every symbol, and fail a run that updates less than 95% of them."""
-    module = load_script(module_name)
+    module = load_script(f"scripts.{name}")
     symbols = [f"S{index:02}" for index in range(100)]
     monkeypatch.setenv("POLYGON", "token")
     monkeypatch.setattr(C, "CI", False)
+    monkeypatch.setattr(C, "TEST", False)
     monkeypatch.setattr(C, "POLY_CRYPTO_SYMBOLS", symbols[99:])
     clock = MagicMock()
     clock.now.return_value.hour = 12
@@ -144,36 +90,8 @@ def test_historical_main_fails_when_symbols_are_missed(
         assert module.main() == exit_code
 
     assert [call.kwargs for call in save.call_args_list] == [
-        {"symbol": symbol, "timeframe": timeframe} for symbol in symbols
+        {"symbol": symbol} | options for symbol in symbols
     ]
-
-
-@pytest.mark.parametrize(("module_name", "worker_name", "save_name"), RECENT_SCRIPTS)
-def test_recent_worker_owns_provider(
-    module_name: str,
-    worker_name: str,
-    save_name: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Construct recent-data providers inside their workers, and allow a retry."""
-    module = load_script(module_name)
-    monkeypatch.setenv("POLYGON", "token")
-    monkeypatch.setattr(module.C, "CI", False)
-    monkeypatch.setattr(module.C, "TEST", False)
-    provider = MagicMock(provider="polygon")
-    getattr(provider, save_name).return_value = (
-        [] if save_name == "save_intraday" else ""
-    )
-    counter = Counter()
-
-    with patch.object(module, "Polygon", return_value=provider) as provider_class:
-        getattr(module, worker_name)(["AAPL"], counter)
-
-    provider_class.assert_called_once()
-    save = getattr(provider, save_name)
-    save.assert_called_once()
-    assert save.call_args.kwargs.get("retries", C.DEFAULT_RETRIES) > 1
-    assert counter.value == 1
 
 
 def test_ohlc_worker_uses_timeframe_override(
