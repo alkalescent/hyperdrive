@@ -12,15 +12,27 @@ from hyperdrive.Workflow import Flow
 flow = Flow()
 now = datetime.now(UTC)
 
+WORKFLOWS = {
+    path.stem: yaml.safe_load(path.read_text(encoding="utf-8"))
+    for path in sorted(Path(".github/workflows").glob("*.yml"))
+}
+# PyYAML reads the key `on` as the boolean True.
+SCHEDULED = [
+    name for name, workflow in WORKFLOWS.items() if "schedule" in workflow[True]
+]
 
-@pytest.mark.parametrize("name", ["optimize", "predict"])
-def test_runs_with_an_order_step_never_overlap(name: str) -> None:
-    """A late or manual run waits for the one in progress, and cancels nothing."""
-    workflow = yaml.safe_load(Path(f".github/workflows/{name}.yml").read_text())
-    assert workflow["concurrency"] == {
-        "group": "${{ github.workflow }}",
-        "cancel-in-progress": False,
-    }
+
+@pytest.mark.parametrize("name", SCHEDULED)
+def test_scheduled_runs_never_overlap(name: str) -> None:
+    """A late or manual run waits for the one in progress, and cancels nothing.
+
+    Two runs would place the same orders, share one API rate limit, or write the
+    same files.
+    """
+    concurrency = WORKFLOWS[name]["concurrency"]
+    # Either way, one group for the whole workflow
+    assert concurrency["group"] in {"${{ github.workflow }}", name}
+    assert concurrency["cancel-in-progress"] is False
 
 
 class TestWorkFlow:
