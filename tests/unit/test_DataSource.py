@@ -17,7 +17,7 @@ import pytest
 import responses
 
 from hyperdrive import Constants as C
-from hyperdrive.Bitcoin import HeaderError
+from hyperdrive.Bitcoin import HeaderClient, HeaderError
 from hyperdrive.FileOps import FileReader
 
 # ============================================================
@@ -31,14 +31,21 @@ SAMPLE_SYMBOLS = pd.DataFrame(
     }
 )
 
-# Bitview's reply at 09:00 UTC on 2026-12-22, a day that is still going on.
+# Bitview's reply at 09:00 UTC on 2026-12-22, a day that is still going on, and
+# the chain's length at the end of the last finished days.
 BITVIEW_NOW = datetime(2026, 12, 22, 9, tzinfo=UTC).timestamp()
-SAMPLE_BITVIEW_SOPR = """date,sopr_24h
-2009-01-03,
-2026-12-20,1.0240377
-2026-12-21,0.93882245
-2026-12-22,0.94315594
+SAMPLE_BITVIEW_SOPR = """date,sopr_24h,block_count_cumulative
+2009-01-03,,1
+2026-12-20,1.0240377,980995
+2026-12-21,0.93882245,981113
+2026-12-22,0.94315594,981150
 """
+SAMPLE_LAST_DAYS = pd.DataFrame(
+    {
+        C.TIME: pd.to_datetime(["2026-12-20", "2026-12-21"]),
+        C.BLOCKS: [980_995, 981_113],
+    }
+)
 
 # Timestamps in milliseconds for Polygon API mock
 SAMPLE_OHLC_TIMESTAMPS = [
@@ -405,6 +412,8 @@ def bitview(mock_file_ops: dict[str, MagicMock]) -> Generator[Any, None, None]:
     source.reader = mock_file_ops["reader"]
     source.reader.load_csv.side_effect = lambda path: pd.DataFrame()
     source.writer = mock_file_ops["writer"]
+    source.client = MagicMock()
+    source.client.get_days.side_effect = SAMPLE_LAST_DAYS.copy
     with (
         patch("hyperdrive.DataSource.time", return_value=BITVIEW_NOW),
         patch("hyperdrive.DataSource.sleep"),
@@ -1183,6 +1192,7 @@ class TestBitcoinData:
         assert isinstance(glass, BitcoinData)
         assert type(glass).get_s2f_ratio is BitcoinData.get_s2f_ratio
         assert type(glass).get_diff_ribbon is BitcoinData.get_diff_ribbon
+        assert glass.bitview.client is glass.client
         with patch.object(Bitview, "get_sopr", return_value=SAMPLE_SOPR) as get_sopr:
             assert glass.get_sopr(timeframe="1m", retries=1) is SAMPLE_SOPR
         get_sopr.assert_called_once_with(timeframe="1m", retries=1)
@@ -1193,10 +1203,19 @@ class TestBitview:
 
     url = "https://bitview.space/api/series/bulk"
 
+    def test_init(self) -> None:
+        """Share the headers of another source, or bring its own."""
+        from hyperdrive.DataSource import Bitview
+
+        client = HeaderClient()
+        assert Bitview(client).client is client
+        assert isinstance(Bitview().client, HeaderClient)
+
     @responses.activate
     def test_get_sopr(self, bitview: Any) -> None:
         """Keep the finished days that have a value."""
-        query = {"series": "date,sopr_24h", "index": "day1", "format": "csv"}
+        series = "date,sopr_24h,block_count_cumulative"
+        query = {"series": series, "index": "day1", "format": "csv"}
         match = [responses.matchers.query_param_matcher(query)]
         responses.get(self.url, SAMPLE_BITVIEW_SOPR, match=match)
         df = bitview.get_sopr(timeframe="1m")
@@ -1214,29 +1233,39 @@ class TestBitview:
         assert get.call_args.kwargs["timeout"] == C.API_TIMEOUT
 
     @responses.activate
-    @pytest.mark.parametrize(("hour", "is_behind"), [(5, False), (6, True), (22, True)])
-    def test_behind(self, bitview: Any, hour: int, is_behind: bool) -> None:
-        """Refuse a server that has seen no block of a day well under way."""
-        until_yesterday = SAMPLE_BITVIEW_SOPR.replace("2026-12-22,0.94315594\n", "")
-        responses.get(self.url, until_yesterday)
-        now = datetime(2026, 12, 22, hour, 30, tzinfo=UTC).timestamp()
-        with patch("hyperdrive.DataSource.time", return_value=now):
-            if is_behind:
-                with pytest.raises(Exception, match="ends on 2026-12-21"):
-                    bitview.get_sopr()
-            else:
-                last = bitview.get_sopr()[C.TIME].iloc[-1]
-                assert last == pd.Timestamp("2026-12-21")
+    @pytest.mark.parametrize("blocks", [981_107, 981_114])
+    def test_midnight(self, bitview: Any, blocks: int) -> None:
+        """Take a day whose last blocks the two sides still count apart."""
+        last_day = f"2026-12-21,0.94,{blocks}\n"
+        responses.get(self.url, f"date,sopr_24h,block_count_cumulative\n{last_day}")
+        assert bitview.get_sopr()[C.SOPR].tolist() == [0.94]
+
+    @responses.activate
+    @pytest.mark.parametrize(
+        ("last_day", "counted"),
+        [
+            ("2026-12-21,0.95,981106\n", 981_106),
+            ("2026-12-21,,981113\n", 0),
+            ("", 0),
+        ],
+    )
+    def test_behind(self, bitview: Any, last_day: str, counted: int) -> None:
+        """Refuse a last finished day that lacks blocks, its value, or its row."""
+        row = "2026-12-21,0.93882245,981113\n"
+        responses.get(self.url, SAMPLE_BITVIEW_SOPR.replace(row, last_day))
+        message = f"Bitview has {counted} of the 981113 blocks up to 2026-12-21"
+        with pytest.raises(Exception, match=message):
+            bitview.get_sopr()
 
     @responses.activate
     def test_retry(self, bitview: Any) -> None:
-        """Ask four times in a minute, also for a caller that wants one try."""
-        for _ in range(3):
+        """Ask ten times in nine minutes, also for a caller that wants one try."""
+        for _ in range(9):
             responses.get(self.url, status=503)
         responses.get(self.url, SAMPLE_BITVIEW_SOPR)
         with patch("hyperdrive.DataSource.sleep") as sleep:
             assert len(bitview.get_sopr(retries=1)) == 2
-        assert [call.args for call in sleep.call_args_list] == [(20,)] * 3
+        assert [call.args for call in sleep.call_args_list] == [(60,)] * 9
 
     @responses.activate
     def test_stored_rows_stand_in(
@@ -1267,7 +1296,7 @@ class TestBitview:
         bitview.reader.load_csv.side_effect = lambda path: stored.copy()
         with pytest.raises(Exception, match="Invalid response from Bitview"):
             bitview.get_sopr(retries=1)
-        assert len(responses.calls) == 4
+        assert len(responses.calls) == 10
 
 
 # These belong to the Glassnode client that DataSource.py comments out.

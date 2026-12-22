@@ -33,7 +33,6 @@ from .Bitcoin import (
     DAY,
     HALVING_BLOCKS,
     HASHES_PER_DIFFICULTY,
-    MAX_TIP_AGE,
     HeaderClient,
     get_difficulty,
     get_supply,
@@ -58,9 +57,10 @@ S2F_LOST_COINS = 1_000_000
 S2F_INTERCEPT = -1.84
 S2F_EXPONENT = 3.36
 # Bitview promises no uptime and the scripts ask once or twice, so a call keeps
-# trying for a minute.
-BITVIEW_TRIES = 4
-BITVIEW_DELAY = 20
+# trying for nine minutes.
+BITVIEW_TRIES = 10
+BITVIEW_DELAY = 60
+BITVIEW_MAX_LAG = 6  # blocks, about an hour
 
 
 class MarketData:
@@ -1453,17 +1453,23 @@ class Bitview(MarketData):
     https://bitview.space/terms/
     """
 
-    def __init__(self) -> None:
-        """Initialize the Bitview data provider."""
+    def __init__(self, client: HeaderClient | None = None) -> None:
+        """Initialize the Bitview data provider.
+
+        Args:
+            client: Source of the chain's length (default: a new one).
+        """
         super().__init__()
         self.base = "https://bitview.space/api"
+        self.client = client or HeaderClient()
         self.provider = "bitview"
 
     def get_sopr(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
         """Get the daily Spent Output Profit Ratio.
 
-        The site promises no uptime, so when it is down the stored rows stand in,
-        as long as an earlier run today brought them up to yesterday.
+        The site promises no uptime, so when it is down or behind the chain the
+        stored rows stand in, as long as an earlier run today brought them up to
+        yesterday.
 
         Args:
             timeframe: Time range for data (default: "max").
@@ -1475,12 +1481,16 @@ class Bitview(MarketData):
         Raises:
             Exception: If neither Bitview nor the stored file covers yesterday.
         """
-        today = pd.Timestamp(time() // DAY * DAY, unit="s")
 
         def _get_sopr(timeframe: str) -> pd.DataFrame:
+            day, blocks = self.client.get_days()[[C.TIME, C.BLOCKS]].iloc[-1]
             response = requests.get(
                 f"{self.base}/series/bulk",
-                params={"series": "date,sopr_24h", "index": "day1", "format": "csv"},
+                params={
+                    "series": "date,sopr_24h,block_count_cumulative",
+                    "index": "day1",
+                    "format": "csv",
+                },
                 timeout=C.API_TIMEOUT,
             )
             if not response.ok:
@@ -1490,12 +1500,17 @@ class Bitview(MarketData):
                     response.text[:200],
                 )
 
-            df = pd.read_csv(StringIO(response.text), parse_dates=["date"])
-            newest = df["date"].max()
-            if newest < pd.Timestamp((time() - MAX_TIP_AGE) // DAY * DAY, unit="s"):
-                raise Exception(f"Bitview is behind. It ends on {newest.date()}.")
-            # The value of a day in progress still moves.
-            df = self.standardize_sopr(df[df["date"] < today].dropna())
+            # Each value covers the 24 hours before the last block counted, so a
+            # server that is hours behind gives another value for the same day.
+            df = pd.read_csv(StringIO(response.text), parse_dates=["date"]).dropna()
+            counted = df.loc[df["date"] == day, "block_count_cumulative"].sum()
+            if counted < blocks - BITVIEW_MAX_LAG:
+                raise Exception(
+                    f"Bitview has {counted:.0f} of the {blocks} blocks up to "
+                    f"{day.date()}."
+                )
+
+            df = self.standardize_sopr(df[df["date"] <= day])
             return self.reader.data_in_timeframe(df, C.TIME, timeframe)
 
         kwargs["retries"] = max(kwargs.get("retries", 0), BITVIEW_TRIES)
@@ -1504,10 +1519,10 @@ class Bitview(MarketData):
             return self.try_again(func=_get_sopr, timeframe=timeframe, **kwargs)
         except Exception as e:
             stored = self.reader.load_csv(self.finder.get_sopr_path())
-            yesterday = today - pd.Timedelta(days=1)
+            yesterday = pd.Timestamp((time() // DAY - 1) * DAY, unit="s")
             if stored.empty or pd.to_datetime(stored[C.TIME]).max() < yesterday:
                 raise
-            LOGGER.warning("Bitview did not answer, so the stored SOPR stands: %s", e)
+            LOGGER.warning("Bitview has no current SOPR, so stored rows stand: %s", e)
             return self.reader.data_in_timeframe(stored, C.TIME, timeframe)
 
 
@@ -1521,7 +1536,7 @@ class Glassnode(BitcoinData):
             use_cookies: Accepted from older callers and ignored.
         """
         super().__init__()
-        self.bitview = Bitview()
+        self.bitview = Bitview(self.client)
 
     def get_sopr(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
         """Get the daily Spent Output Profit Ratio from Bitview.

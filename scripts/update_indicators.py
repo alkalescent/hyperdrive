@@ -6,7 +6,7 @@ from hyperdrive.DataSource import BitcoinData, Bitview
 
 counter = 0
 bitcoin = BitcoinData()
-bitview = Bitview()
+bitview = Bitview(bitcoin.client)
 
 try:
     filename = bitcoin.save_s2f_ratio(timeframe="max", retries=1 if C.TEST else 2)
