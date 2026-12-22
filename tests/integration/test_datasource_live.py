@@ -89,3 +89,17 @@ class TestBitcoinIntegration:
         client = HeaderClient()
         chain = client.ask_rpc(client.load())
         assert chain.is_current()
+
+
+class TestBitviewIntegration:
+    """Integration tests for the Bitview API."""
+
+    def test_bitview_live_sopr(self) -> None:
+        """Test real SOPR data."""
+        from hyperdrive.DataSource import Bitview
+
+        bitview = Bitview()
+        df = bitview.get_sopr(timeframe="1y")
+        assert {C.TIME, C.SOPR}.issubset(df.columns)
+        yesterday = datetime.now(UTC).date() - timedelta(days=1)
+        assert df[C.TIME].iloc[-1].date() == yesterday
