@@ -147,11 +147,17 @@ jobs:
     
     - name: Comment version info on PR
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        OLD_TAG: ${{ steps.version.outputs.old_tag }}
+        NEW_TAG: ${{ steps.version.outputs.new_tag }}
+        PART: ${{ steps.version.outputs.part }}
+        PYPI_VERSION: ${{ steps.set-version.outputs.pypi_version }}
       with:
         script: |
-          const oldTag = '${{ steps.version.outputs.old_tag }}' || 'none';
-          const newTag = '${{ steps.version.outputs.new_tag }}';
-          const part = '${{ steps.version.outputs.part }}';
+          const oldTag = process.env.OLD_TAG || 'none';
+          const newTag = process.env.NEW_TAG;
+          const part = process.env.PART;
+          const pypiVersion = process.env.PYPI_VERSION;
           
           // Extract base version (remove -rc.X suffix for display)
           const baseVersion = newTag.replace(/-rc\.\d+$/, '');
@@ -161,7 +167,7 @@ jobs:
           - **Current version:** \`${oldTag}\`
           - **Bump type:** \`${part}\`
           - **Release version:** \`${baseVersion}\`
-          - **TestPyPI version:** \`${newTag}\`
+          - **TestPyPI version:** \`${pypiVersion}\`
           
           When this PR is merged, version will be bumped to \`${baseVersion}\`.
           
@@ -180,18 +186,7 @@ jobs:
           );
           
           if (botComment) {
-            // Check if version info changed by comparing release version and bump type
-            const oldVersionMatch = botComment.body.match(/Release version:\*\* `([^`]+)`/);
-            const oldBumpMatch = botComment.body.match(/Bump type:\*\* `([^`]+)`/);
-            const oldReleaseVersion = oldVersionMatch ? oldVersionMatch[1] : '';
-            const oldBumpType = oldBumpMatch ? oldBumpMatch[1] : '';
-            
-            if (oldReleaseVersion === baseVersion && oldBumpType === part) {
-              console.log('Version info unchanged, skipping comment update');
-              return;
-            }
-            
-            // Update existing comment
+            // Every run publishes a new TestPyPI version
             await github.rest.issues.updateComment({
               comment_id: botComment.id,
               owner: context.repo.owner,
