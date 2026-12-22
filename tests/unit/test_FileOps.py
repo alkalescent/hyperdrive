@@ -788,6 +788,12 @@ class TestFileReader:
         result = reader.data_in_timeframe(df, "date", "max")
         assert len(result) == 30
 
+    def test_data_in_timeframe_at_a_clock_change(self, reader: FileReader) -> None:
+        """Test UTC times that New York skips or repeats come back unchanged."""
+        times = ["2026-03-08 02:30", "2026-11-01 01:30"]
+        result = reader.data_in_timeframe(pd.DataFrame({C.TIME: times}), C.TIME)
+        assert result[C.TIME].tolist() == [pd.Timestamp(time) for time in times]
+
     def test_load_pickle(
         self, reader: FileReader, writer: FileWriter, tmp_path: Path
     ) -> None:

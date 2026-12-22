@@ -191,8 +191,6 @@ class FileReader:
     ) -> pd.DataFrame:
         """Filter DataFrame to data within a timeframe.
 
-        Uses polars internally for faster filtering.
-
         Args:
             df: DataFrame to filter.
             col: Date column name.
@@ -203,15 +201,11 @@ class FileReader:
         """
         if col not in df:
             return df
-        delta = self.traveller.convert_delta(timeframe)
-        df[col] = pd.to_datetime(df[col]).dt.tz_localize(TZ)
-        today = datetime.now(TZ)
-        filtered = df[
-            df[col].apply(lambda date: date.strftime("%Y-%m-%d"))
-            >= pd.to_datetime(today - delta).strftime("%Y-%m-%d")
-        ].copy(deep=True)
-        filtered[col] = filtered[col].dt.tz_localize(None)
-        return filtered
+        start = datetime.now(TZ) - self.traveller.convert_delta(timeframe)
+        # Compare the stored times as they are. Crypto bars are in UTC, and
+        # placing them in New York fails for the hour a clock change skips.
+        df[col] = pd.to_datetime(df[col])
+        return df[df[col] >= pd.Timestamp(start.date())].copy(deep=True)
 
     def load_pickle(self, filename: str) -> Any:
         """Load a pickled object from file.
