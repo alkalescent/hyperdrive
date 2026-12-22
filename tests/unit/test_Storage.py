@@ -198,24 +198,40 @@ class TestStore:
         with pytest.raises(ClientError):
             store.download_file("non_existent_file.txt")
 
-    def test_download_file_error_removes_partial_file(
-        self, store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("local", [{}, {"prices.csv": "old"}], ids=["new", "old"])
+    @pytest.mark.parametrize(
+        "error",
+        [
+            EndpointConnectionError(endpoint_url="https://s3.amazonaws.com"),
+            ClientError({"Error": {"Code": "403"}}, "HeadObject"),
+            ClientError({"Error": {"Code": "404"}}, "HeadObject"),
+        ],
+        ids=["offline", "refused", "missing"],
+    )
+    def test_failed_download_changes_no_local_file(
+        self,
+        store: Store,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        error: Exception,
+        local: dict[str, str],
     ) -> None:
-        """Test a failed download removes the partly written local file."""
-        path = tmp_path / "partial.csv"
+        """Test a failed download keeps the local copy and leaves no partial file."""
+        for name, text in local.items():
+            (tmp_path / name).write_text(text)
 
         def fail(key: str, file: Any) -> None:
             file.write(b"Time,Open\n2026-01-01,1.0\n")
-            raise EndpointConnectionError(endpoint_url="https://s3.amazonaws.com")
+            raise error
 
         bucket = MagicMock()
         bucket.download_fileobj.side_effect = fail
         monkeypatch.setattr(store, "get_bucket", MagicMock(return_value=bucket))
 
-        with pytest.raises(EndpointConnectionError):
-            store.download_file(str(path))
+        with pytest.raises(type(error)):
+            store.download_file("prices.csv")
 
-        assert not path.exists()
+        assert {path.name: path.read_text() for path in tmp_path.iterdir()} == local
 
     def test_delete_objects(self, store: Store, s3_bucket: Any) -> None:
         """Test deleting objects from S3."""
