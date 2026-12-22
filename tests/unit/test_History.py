@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from hyperdrive import Constants as C
 from hyperdrive.History import Historian
@@ -70,6 +71,7 @@ class TestHistorian:
         assert isinstance(stats, pd.Series)
         assert "Sortino Ratio" in stats
 
+    @pytest.mark.filterwarnings("error::FutureWarning")
     def test_optimize_portfolio_keeps_an_unchanged_top_symbol(self) -> None:
         """Test that a period with the same top symbol places no order."""
         prices = pd.DataFrame(
@@ -86,6 +88,7 @@ class TestHistorian:
             "META": [0, 0, 0, 1.875],
         }
 
+    @pytest.mark.filterwarnings("error::FutureWarning")
     def test_fill(self) -> None:
         """Test filling signal gaps with ffill and nearest methods."""
         ffill = hist.fill(arr)

@@ -105,7 +105,7 @@ class Historian:
             close = close.set_index(C.TIME)
         signals = close.apply(indicator, **kwargs)
         close = close.dropna()
-        positions = pd.DataFrame(0, index=close.index, columns=close.columns)
+        positions = pd.DataFrame(0.0, index=close.index, columns=close.columns)
         holdings: dict[str, float] = {"cash": init_cash}
         prev_period = None
         prev_symbols: set[str] = set()
@@ -177,7 +177,7 @@ class Historian:
         df = pd.DataFrame(arr)
         s = df.iloc[:, 0]
         if method == "ffill":
-            s = s.fillna(method="ffill")
+            s = s.ffill()
         s = pd.to_numeric(s)
         s = s.interpolate(method="nearest").astype(type)
         out = s.to_numpy().flatten()
