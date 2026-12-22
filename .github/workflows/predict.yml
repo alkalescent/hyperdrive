@@ -39,6 +39,14 @@ jobs:
           SALT: ${{ secrets.SALT }}
         run: uv run --frozen --no-dev python util/decrypt.py encrypted/predict_signal.py
 
+      # An empty cache costs a few more messages to the Bitcoin network.
+      - name: Restore block headers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/bitcoin
+          key: bitcoin-headers-${{ github.run_id }}
+          restore-keys: bitcoin-headers-
+
       - name: Sleep until 00:00 UTC
         run: uv run --frozen --no-dev python scripts/sleep.py 00:00
 
@@ -49,9 +57,6 @@ jobs:
           AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
           POLYGON: ${{ secrets.POLYGON }}
-          GLASSNODE: ${{ secrets.GLASSNODE }}
-          RH_USERNAME: ${{ secrets.RH_USERNAME }}
-          GLASSNODE_PASS: ${{ secrets.GLASSNODE_PASS }}
           EMIT_SECRET: ${{ secrets.EMIT_SECRET }}
           SALT: ${{ secrets.SALT }}
           RH_PASSWORD: ${{ secrets.RH_PASSWORD }}

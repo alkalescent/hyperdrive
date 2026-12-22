@@ -35,12 +35,11 @@ jobs:
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
         S3_BUCKET: ${{ secrets.S3_DEV_BUCKET }}
-        # Polygon, AlpacaData, LaborStats, Glassnode
+        # Polygon, AlpacaData, LaborStats (BitcoinData needs no key)
         POLYGON: ${{ secrets.POLYGON }}
         ALPACA_PAPER: ${{ secrets.ALPACA_PAPER }}
         ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
         BLS: ${{ secrets.BLS }}
-        GLASSNODE: ${{ secrets.GLASSNODE }}
         # AlpacaEx (the Alpaca paper keys above), Binance, Kraken
         BINANCE_TESTNET_KEY: ${{ secrets.BINANCE_TESTNET_KEY }}
         BINANCE_TESTNET_SECRET: ${{ secrets.BINANCE_TESTNET_SECRET }}
