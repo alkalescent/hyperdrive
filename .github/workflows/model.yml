@@ -7,10 +7,7 @@ on:
   workflow_dispatch:
   schedule:
     # every hour on the 15th of each month
-    # - cron: "0 * 15 * *"
-    # try every 90 mins of the 15th?
-    # so no overlap between runs
-    - cron: "*/90 * 15 * *"
+    - cron: "0 * 15 * *"
 
 permissions:
   contents: read

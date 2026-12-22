@@ -1,5 +1,6 @@
 """Tests for the Workflow module."""
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -33,6 +34,14 @@ def test_scheduled_runs_never_overlap(name: str) -> None:
     # Either way, one group for the whole workflow
     assert concurrency["group"] in {"${{ github.workflow }}", name}
     assert concurrency["cancel-in-progress"] is False
+
+
+@pytest.mark.parametrize("name", SCHEDULED)
+def test_scheduled_minutes_are_in_range(name: str) -> None:
+    """GitHub accepts a step like */90 and starts the job every hour instead."""
+    for schedule in WORKFLOWS[name][True]["schedule"]:
+        minutes = schedule["cron"].split()[0]
+        assert all(int(number) < 60 for number in re.findall(r"\d+", minutes))
 
 
 class TestWorkFlow:
