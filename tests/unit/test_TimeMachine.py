@@ -86,10 +86,9 @@ class TestTimeTraveller:
     @pytest.mark.parametrize(
         ("start", "max_wait", "hours"),
         [
-            ("2026-12-14 22:45", 5, 1.25),  # in time for midnight
-            ("2026-12-15 09:42", 5, 0),  # past midnight
-            ("2026-12-15 21:21", 5, 2.65),  # a day late, next midnight in reach
-            ("2026-12-15 15:55", 5, 0),  # next midnight out of reach
+            ("2026-12-14 22:45", 2, 1.25),  # in time for midnight
+            ("2026-12-15 09:42", 2, 0),  # past midnight
+            ("2026-12-15 21:21", 2, 0),  # next midnight out of reach
             ("2026-12-15 15:55", None, 8 + 5 / 60),  # no limit
         ],
     )

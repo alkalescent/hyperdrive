@@ -3,7 +3,7 @@
 import importlib
 import runpy
 from contextlib import nullcontext
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import MagicMock, patch
@@ -13,6 +13,7 @@ import pytest
 
 from hyperdrive import Constants as C
 from hyperdrive.TimeMachine import TimeTraveller
+from hyperdrive.Workflow import Flow
 
 RECENT_SCRIPTS = [
     ("scripts.update_dividends", "update_poly_dividends", "save_dividends"),
@@ -357,16 +358,24 @@ def test_ohlc_worker_counts_an_empty_fetch_as_failed(
     alpaca.writer.update_csv.assert_not_called()
 
 
-@pytest.mark.parametrize("args", [[], ["00:00"]])
-def test_sleep_waits_no_longer_than_a_job_lives(
-    monkeypatch: pytest.MonkeyPatch, args: list[str]
+@pytest.mark.parametrize(
+    ("args", "time"), [([], "00:00"), ([""], "00:00"), (["14:30"], "14:30")]
+)
+def test_sleep_waits_for_midnight_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], time: str
 ) -> None:
-    """Wait for midnight by default, and leave time in the six hours of a job."""
+    """Wait for the given time, for as long as an on-time prediction run has to."""
     monkeypatch.setattr("sys.argv", ["sleep.py", *args])
     with patch.object(TimeTraveller, "sleep_until") as sleep_until:
         runpy.run_path("scripts/sleep.py")
 
-    sleep_until.assert_called_once_with("00:00", max_wait=timedelta(hours=5))
+    sleep_until.assert_called_once()
+    assert sleep_until.call_args.args == (time,)
+    latest = (
+        Flow().get_workflow_start_time("predict")
+        + sleep_until.call_args.kwargs["max_wait"]
+    )
+    assert f"{latest:%H:%M}" == "00:00"
 
 
 def test_update_api_import_has_no_runtime_state() -> None:
