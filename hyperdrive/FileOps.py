@@ -206,10 +206,13 @@ class FileReader:
         if col not in df:
             return df
         start = datetime.now(TZ) - self.traveller.convert_delta(timeframe)
+        # The start still has today's offset, which is an hour off if the clocks
+        # changed in between. astimezone() gives it the offset of its own day.
+        first_day = pd.Timestamp(start.astimezone(TZ).date())
         # Compare the stored times as they are. Crypto bars are in UTC, and
         # placing them in New York fails for the hour a clock change skips.
         df[col] = pd.to_datetime(df[col])
-        return df[df[col] >= pd.Timestamp(start.date())].copy(deep=True)
+        return df[df[col] >= first_day].copy(deep=True)
 
     def load_pickle(self, filename: str) -> Any:
         """Load a pickled object from file.

@@ -825,6 +825,18 @@ class TestFileReader:
         result = reader.data_in_timeframe(pd.DataFrame({C.TIME: times}), C.TIME)
         assert result[C.TIME].tolist() == [pd.Timestamp(time) for time in times]
 
+    def test_data_in_timeframe_across_a_clock_change(
+        self, reader: FileReader, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a window that reaches into summer time starts an hour later."""
+        now = pd.Timestamp("2027-01-14 23:30", tz=C.TZ).to_pydatetime()
+        clock = MagicMock(now=MagicMock(return_value=now))
+        monkeypatch.setattr("hyperdrive.FileOps.datetime", clock)
+        days = pd.DataFrame({C.TIME: ["2026-10-16", "2026-10-17"]})
+        # 90 days before that winter evening it was 00:30 in New York.
+        result = reader.data_in_timeframe(days, C.TIME, "3m")
+        assert result[C.TIME].tolist() == [pd.Timestamp("2026-10-17")]
+
     def test_load_pickle(
         self, reader: FileReader, writer: FileWriter, tmp_path: Path
     ) -> None:
