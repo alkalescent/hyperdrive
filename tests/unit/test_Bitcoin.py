@@ -402,13 +402,14 @@ class TestChain:
     """Tests for the checks on headers and the daily counts."""
 
     def test_accept_real_headers(self) -> None:
-        """Accept the blocks around the halving and rebuild a known hash."""
+        """Accept the blocks around the halving and rebuild their public totals."""
         chain = Chain(BEFORE_HALVING).extend(HALVING_HEADERS[:4])
         checkpoint = chain.get_checkpoint()
         assert checkpoint.height == 840_000
         assert checkpoint.hash == (
             "0000000000000000000320283a032748cef8227873ff4872689bf23f1cda83a5"
         )
+        assert checkpoint.work == 0x753BDAB0E0D745453677442B
         assert checkpoint.period_start == BEFORE_HALVING.period_start
         assert checkpoint.times[-1] == 1713571767
         assert len(checkpoint.times) == 11
@@ -426,7 +427,7 @@ class TestChain:
         assert chain.height == 899_137
         assert chain.bits != BEFORE_RETARGET.bits
         assert chain.period_start == 1748649690
-        assert chain.work > BEFORE_RETARGET.work
+        assert chain.work == 0xC73695BEDC3C149B0F9C6C78
 
     def test_refuse_wrong_retarget(self) -> None:
         """Refuse the real target when the period lasted an hour longer."""
@@ -581,6 +582,11 @@ class TestPeer:
         ("message", "error"),
         [
             (b"HTTP/1.1 400 Bad Request\r\n\r\n", "does not speak the Bitcoin"),
+            # The same message on the test network.
+            (
+                b"\x0b\x11\x09\x07" + pack_message("headers", b"\0")[4:],
+                "does not speak",
+            ),
             (MAGIC + struct.pack("<12sII", b"tx", 4_000_001, 0), "does not speak"),
             (pack_message("verack", b"")[:-1] + b"\0", "wrong checksum"),
             (pack_message("headers", b"\x01" + bytes(81))[:60], "closed the conn"),
