@@ -1330,23 +1330,18 @@ class LaborStats(MarketData):
 
             response = requests.post(url, data=params, timeout=C.API_TIMEOUT)
 
-            if response.ok and response.json()["status"] == "REQUEST_SUCCEEDED":
-                payload = response.json()
-                if payload["status"] == "REQUEST_SUCCEEDED":
-                    data = payload["Results"]["series"][0]["data"]
-                else:
-                    raise Exception(
-                        f"""
-                        Invalid response from BLS because {payload.get("message", ["Unknown error"])[0]}
-                        """
-                    )
-            else:
+            if not response.ok or response.json()["status"] != "REQUEST_SUCCEEDED":
+                text = response.text
+                if self.token:
+                    # BLS repeats a key it refuses, and jobs print this error
+                    text = text.replace(self.token, "***")
                 raise Exception(
                     "Invalid response from BLS for unemployment rate",
                     response.status_code,
-                    response.json(),
+                    text,
                 )
 
+            data = response.json()["Results"]["series"][0]["data"]
             df = pd.DataFrame(data)
             df["time"] = df["year"] + "-" + df["period"].str.slice(start=1)
 

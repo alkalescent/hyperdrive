@@ -815,6 +815,27 @@ class TestLaborStats:
         df = labor_stats.get_unemployment_rate(timeframe="2y")
         assert {C.TIME, C.UN_RATE}.issubset(df.columns)
 
+    def test_get_unemployment_rate_errors_never_show_the_key(
+        self, labor_stats: Any, mock_bls_api: responses.RequestsMock
+    ) -> None:
+        """Test the key BLS repeats in its refusal stays out of the error."""
+        mock_bls_api.replace(
+            responses.POST,
+            "https://api.bls.gov/publicAPI/v2/timeseries/data",
+            json={
+                "status": "REQUEST_NOT_PROCESSED",
+                "message": [
+                    f"The key:{labor_stats.token} provided by the User is invalid."
+                ],
+                "Results": {},
+            },
+        )
+
+        with pytest.raises(Exception, match="provided by the User is invalid") as error:
+            labor_stats.get_unemployment_rate(timeframe="2y", retries=1)
+
+        assert labor_stats.token not in str(error.value)
+
     def test_get_unemployment_rate_uses_request_timeout(self, labor_stats: Any) -> None:
         """Bound BLS requests so a stalled connection cannot hang the job."""
         data = [{"year": "2024", "period": "M01", "value": "3.7"}]
