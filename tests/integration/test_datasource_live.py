@@ -4,6 +4,8 @@ These tests make real API calls to external services.
 Run with: pytest tests/integration/ -m integration -v
 """
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from hyperdrive import Constants as C
@@ -67,14 +69,23 @@ class TestLaborStatsIntegration:
         assert len(df) > 0
 
 
-class TestGlassnodeIntegration:
-    """Integration tests for Glassnode API."""
+class TestBitcoinIntegration:
+    """Integration tests for the Bitcoin network."""
 
-    def test_glassnode_live_s2f(self) -> None:
-        """Test real Glassnode S2F data."""
-        from hyperdrive.DataSource import Glassnode
+    def test_bitcoin_live_s2f(self) -> None:
+        """Test the S2F ratio computed from real block headers."""
+        from hyperdrive.DataSource import BitcoinData
 
-        glass = Glassnode()
-        df = glass.get_s2f_ratio(timeframe="1y")
+        bitcoin = BitcoinData()
+        df = bitcoin.get_s2f_ratio(timeframe="1y")
         assert {C.TIME, C.HALVING, C.RATIO}.issubset(df.columns)
-        assert len(df) > 0
+        yesterday = datetime.now(UTC).date() - timedelta(days=1)
+        assert df[C.TIME].iloc[-1].date() == yesterday
+
+    def test_bitcoin_live_fallback(self) -> None:
+        """Test that the fallback node serves the headers other nodes do."""
+        from hyperdrive.Bitcoin import HeaderClient
+
+        client = HeaderClient()
+        chain = client.ask_rpc(client.load())
+        assert chain.is_current()

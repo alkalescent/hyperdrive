@@ -13,7 +13,6 @@ import random
 import socket
 import struct
 from collections.abc import Iterable, Iterator
-from datetime import UTC, datetime
 from hashlib import sha256
 from itertools import islice, zip_longest
 from operator import attrgetter
@@ -42,9 +41,10 @@ DNS_SEEDS = (
     "seed.btc.petertodd.net",
     "seed.mainnet.achownodes.org",
 )
+DAY = 24 * 60 * 60
 HALVING_BLOCKS = 210_000
 RETARGET_BLOCKS = 2016
-RETARGET_SECONDS = 14 * 24 * 60 * 60
+RETARGET_SECONDS = 14 * DAY
 BLOCKS_PER_DAY = RETARGET_BLOCKS // 14  # the pace the difficulty rule aims for
 EASIEST_TARGET = 0xFFFF << 208  # difficulty 1
 FIRST_SUBSIDY = 50  # coins per block before the first halving
@@ -318,7 +318,8 @@ class Chain:
         bits = np.append(self.checkpoint.bits, fields["bits"])
         blocks = pd.Series(bits, index=pd.to_datetime(times, unit="s"))
         days = blocks.resample("D").agg(**{C.BLOCKS: "size", C.BITS: "last"})
-        days = days[days.index < pd.Timestamp(datetime.now(UTC).date())]
+        midnight = pd.Timestamp(time() // DAY * DAY, unit="s")
+        days = days[days.index < midnight]
         days[C.BLOCKS] = days[C.BLOCKS].cumsum() + self.checkpoint.height
         days[C.BITS] = days[C.BITS].ffill().astype("int64")
         return days.reset_index(names=C.TIME)
@@ -361,7 +362,10 @@ class Peer:
         """
         data = b""
         while len(data) < size:
-            self.connection.settimeout(max(deadline - monotonic(), 0.001))
+            seconds = deadline - monotonic()
+            if seconds <= 0:
+                raise TimeoutError("The node took too long to answer.")
+            self.connection.settimeout(seconds)
             piece = self.connection.recv(size - len(data))
             if not piece:
                 raise HeaderError("The node closed the connection mid-message.")
