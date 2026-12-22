@@ -1,6 +1,5 @@
 """Tests for the TimeMachine module."""
 
-import re
 from datetime import UTC, datetime, timedelta, tzinfo
 from time import time
 from unittest.mock import patch
@@ -41,11 +40,13 @@ class TestTimeTraveller:
             traveller.convert_delta("0")
 
     def test_convert_dates(self) -> None:
-        """Test converting timeframe to date range strings."""
-        pattern = "[0-9]{4}-[0-9]{2}-[0-9]{2}"
-        start, end = traveller.convert_dates("7d")
-        assert re.match(pattern, str(start))
-        assert re.match(pattern, str(end))
+        """Test the window ends yesterday, counted from the date in New York."""
+        # 20:00 on the 3rd in New York, which is already the 4th in UTC
+        evening = datetime(2024, 11, 4, 1, tzinfo=UTC)
+
+        with patch("hyperdrive.TimeMachine.datetime") as clock:
+            clock.now.side_effect = lambda tz=UTC: evening.astimezone(tz)
+            assert traveller.convert_dates("1w") == ("2024-10-27", "2024-11-02")
 
     def test_dates_in_range(self) -> None:
         """Test getting list of dates in a timeframe."""

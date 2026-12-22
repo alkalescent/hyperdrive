@@ -2,11 +2,13 @@
 
 from collections.abc import Generator
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import numpy as np
 import pandas as pd
 import pytest
+
+from hyperdrive import Constants as C
 
 # ============================================================
 # Fixtures
@@ -105,6 +107,9 @@ class TestOracle:
         mock_file_ops["writer"].save_pickle.return_value = True
         result = oracle.save_model_pickle(name, {"test": "data"})
         assert result is True
+        mock_file_ops["writer"].save_pickle.assert_called_once_with(
+            "models/latest/test_model.pkl", {"test": "data"}
+        )
 
     def test_load_model_pickle(
         self, oracle: Any, mock_file_ops: dict[str, MagicMock]
@@ -114,47 +119,43 @@ class TestOracle:
         mock_file_ops["reader"].load_pickle.return_value = {"test": "data"}
         result = oracle.load_model_pickle(name)
         assert result == {"test": "data"}
+        mock_file_ops["reader"].load_pickle.assert_called_once_with(
+            "models/latest/test_model.pkl"
+        )
 
-    def test_predict(self, oracle: Any, mock_file_ops: dict[str, MagicMock]) -> None:
-        """Test prediction with mocked model."""
-        oracle.reader.store.download_dir = MagicMock()
+    def test_predict(self, oracle: Any) -> None:
+        """Test the model folder is downloaded before the model is loaded from it."""
+        data = pd.DataFrame({"f1": [1, 2, 3], "f2": [4, 5, 6]})
+        path = "models/latest/autogluon"
+        with patch("hyperdrive.Precognition.TabularPredictor") as predictor:
+            calls = MagicMock()
+            calls.attach_mock(oracle.reader.store.download_dir, "download")
+            calls.attach_mock(predictor.load, "load")
 
-        with (
-            patch("hyperdrive.Precognition.TabularPredictor") as MockPredictor,
-            patch("hyperdrive.Precognition.TabularDataset"),
-            patch("hyperdrive.Precognition.isinstance", return_value=False),
-        ):
-            mock_model = MagicMock()
-            mock_model.predict.return_value = pd.Series([True, False, True])
-            MockPredictor.load.return_value = mock_model
-
-            data = pd.DataFrame({"f1": [1, 2, 3], "f2": [4, 5, 6]})
             result = oracle.predict(data)
 
-            assert len(result) == 3
-            MockPredictor.load.assert_called_once()
+        assert calls.mock_calls[:2] == [call.download(path), call.load(path)]
+        predictor.load.return_value.predict.assert_called_once_with(data)
+        assert result is predictor.load.return_value.predict.return_value
 
-    def test_visualize(self, oracle: Any, mock_file_ops: dict[str, MagicMock]) -> None:
-        """Test visualization with mocked data."""
+    def test_visualize(self, oracle: Any) -> None:
+        """Test every point is a buy or a sell and every grid point is predicted."""
         X = np.random.rand(100, 5)
-        y = np.random.choice([True, False], size=100)
-        mock_file_ops["reader"].load_pickle.side_effect = [X, y]
-        oracle.reader.store.download_dir = MagicMock()
+        y = np.array([True] * 30 + [False] * 70)
 
-        with (
-            patch("hyperdrive.Precognition.TabularPredictor") as MockPredictor,
-            patch("hyperdrive.Precognition.TabularDataset"),
-            patch("hyperdrive.Precognition.isinstance", return_value=False),
-        ):
-            mock_model = MagicMock()
-            mock_model.predict.return_value = pd.Series(np.zeros(16, dtype=int))
-            MockPredictor.load.return_value = mock_model
-
+        with patch("hyperdrive.Precognition.TabularPredictor") as predictor:
+            predictor.load.return_value.predict.side_effect = lambda data: pd.Series(
+                [True] * len(data)
+            )
             actual, centroid, radius, grid, preds = oracle.visualize(
                 X=X, y=y, dimensions=2, refinement=4
             )
 
-            assert len(actual) == 2
-            assert len(centroid) == 2
-            assert isinstance(radius, float)
-            assert len(grid) == 2
+        assert [(len(axis[C.BUY]), len(axis[C.SELL])) for axis in actual] == [
+            (30, 70),
+            (30, 70),
+        ]
+        assert len(centroid) == 2
+        assert radius > 0
+        assert [len(axis) for axis in grid] == [16, 16]
+        assert preds.tolist() == [1] * 16

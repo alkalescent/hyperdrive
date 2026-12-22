@@ -5,11 +5,12 @@ LaborStats, Bitview, and the Bitcoin network for fast, deterministic, offline
 testing.
 """
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import numpy as np
 import pandas as pd
@@ -18,7 +19,7 @@ import responses
 
 from hyperdrive import Constants as C
 from hyperdrive.Bitcoin import HeaderClient, HeaderError
-from hyperdrive.FileOps import FileReader
+from hyperdrive.FileOps import FileReader, FileWriter
 
 # ============================================================
 # Sample Test Data
@@ -171,6 +172,21 @@ SAMPLE_SOPR = pd.DataFrame(
 )
 
 
+def polygon_bar(utc_time: str) -> SimpleNamespace:
+    """Build one bar as the Polygon client returns it."""
+    start = datetime.fromisoformat(utc_time).replace(tzinfo=UTC)
+    return SimpleNamespace(
+        timestamp=int(start.timestamp() * 1000),
+        open=100.0,
+        high=105.0,
+        low=99.0,
+        close=103.0,
+        volume=1000000.0,
+        vwap=102.0,
+        transactions=500,
+    )
+
+
 # ============================================================
 # Fixtures
 # ============================================================
@@ -300,11 +316,22 @@ def polygon(mock_file_ops: dict[str, MagicMock], mock_polygon_client: MagicMock)
 
 @pytest.fixture
 def indices(mock_file_ops: dict[str, MagicMock]) -> Any:
-    """Create Indices instance with mocked dependencies."""
+    """Create an Indices instance with fixed stored and live constituents."""
     from hyperdrive.DataSource import Indices
 
-    with patch.object(Indices, "get_ndx", return_value=SAMPLE_NDX.copy()):
-        idc = Indices()
+    mock_file_ops["reader"].load_csv.return_value = pd.DataFrame(
+        {
+            C.TIME: ["2024-01-01", "2024-01-01", "2024-02-01"],
+            C.SYMBOL: ["AAPL", "MSFT", "MSFT"],
+            C.DELTA: ["+", "+", "-"],
+        }
+    )
+    today = datetime.today().strftime(C.DATE_FMT)
+    live = pd.DataFrame(
+        {C.TIME: [today] * 2, C.SYMBOL: ["AAPL", "NVDA"], C.DELTA: ["+"] * 2}
+    )
+    idc = Indices()
+    with patch.object(idc, "get_latest_ndx", return_value=live):
         yield idc
 
 
@@ -483,15 +510,30 @@ class TestMarketData:
         assert hasattr(market_data, "finder")
         assert hasattr(market_data, "provider")
 
-    def test_try_again_success(self, market_data: Any) -> None:
-        """Test try_again with successful function."""
-        result = market_data.try_again(lambda: 42)
-        assert result == 42
+    def test_try_again_success(
+        self, market_data: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a failed call runs again after the delay, with its own arguments."""
+        waits: list[float] = []
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", waits.append)
+        func = MagicMock(side_effect=[ConnectionError("reset"), 42])
 
-    def test_try_again_failure(self, market_data: Any) -> None:
-        """Test try_again with failing function raises exception."""
+        assert market_data.try_again(func, symbol="AAPL", retries=3, delay=5) == 42
+
+        assert waits == [5]
+        assert func.call_args_list == [call(symbol="AAPL")] * 2
+
+    def test_try_again_failure(
+        self, market_data: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test the last failure is raised once the retries run out."""
+        waits: list[float] = []
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", waits.append)
+
         with pytest.raises(ZeroDivisionError):
-            market_data.try_again(lambda: 1 / 0)
+            market_data.try_again(lambda: 1 / 0, retries=3, delay=5)
+
+        assert waits == [5, 5]
 
     def test_get_symbols(
         self, market_data: Any, mock_file_ops: dict[str, MagicMock]
@@ -637,9 +679,15 @@ class TestIndices:
         assert isinstance(idc, Indices)
 
     def test_get_ndx(self, indices: Any) -> None:
-        """Test getting NDX index constituents."""
+        """Test today's constituents include the live ones."""
         ndx = indices.get_ndx()
-        assert {C.TIME, C.SYMBOL, C.DELTA}.issubset(ndx.columns)
+        assert sorted(ndx[C.SYMBOL]) == ["AAPL", "NVDA"]
+
+    @pytest.mark.parametrize("date", [datetime(2024, 1, 15), "2024-01-15"])
+    def test_get_ndx_on_past_date(self, indices: Any, date: Any) -> None:
+        """Test a past date ignores later changes and the live constituents."""
+        ndx = indices.get_ndx(date=date)
+        assert sorted(ndx[C.SYMBOL]) == ["AAPL", "MSFT"]
 
 
 class TestLatestNdx:
@@ -773,11 +821,33 @@ class TestPolygon:
         assert {C.EX, C.RATIO}.issubset(df.columns)
         mock_polygon_client.list_splits.assert_called()
 
-    def test_get_ohlc(self, polygon: Any, mock_polygon_client: MagicMock) -> None:
-        """Test getting OHLC data from Polygon."""
-        df = polygon.get_ohlc(symbol="AAPL", timeframe="1m")
-        assert {C.TIME, C.OPEN, C.HIGH, C.LOW, C.CLOSE, C.VOL}.issubset(df.columns)
-        mock_polygon_client.get_aggs.assert_called()
+    @pytest.mark.parametrize(
+        ("symbol", "utc_times", "dates"),
+        [
+            # midnight in New York, on each side of the March clock change
+            (
+                "AAPL",
+                ["2024-03-08 05:00", "2024-03-11 04:00"],
+                ["2024-03-08", "2024-03-11"],
+            ),
+            ("X%3ABTCUSD", ["2024-03-10 00:00"], ["2024-03-10"]),
+        ],
+        ids=["stock", "crypto"],
+    )
+    def test_get_ohlc(
+        self,
+        polygon: Any,
+        mock_polygon_client: MagicMock,
+        symbol: str,
+        utc_times: list[str],
+        dates: list[str],
+    ) -> None:
+        """Test stock bars are dated in New York and crypto bars in UTC."""
+        mock_polygon_client.get_aggs.return_value = [
+            polygon_bar(utc_time) for utc_time in utc_times
+        ]
+        df = polygon.get_ohlc(symbol=symbol, timeframe="1m")
+        assert df[C.TIME].tolist() == [pd.Timestamp(date) for date in dates]
 
     def test_log_api_call_time(self, polygon: Any) -> None:
         """Test API call time logging."""
@@ -1023,6 +1093,7 @@ class TestMarketDataSave:
     ) -> None:
         """Test an empty fetch raises before the save and counts as a failure."""
         stored_path = tmp_path / "stored.csv"
+        stored_path.write_text("local,file\n1,2\n")
 
         def download(key: str) -> None:
             Path(key).write_text(f"{column},value\n2026-11-20,1.0\n")
@@ -1430,14 +1501,29 @@ class TestPolygonIntraday:
         result = polygon.paginate(gen(), lambda x: x * 2)
         assert result == [2, 4, 6]
 
-    def test_obey_free_limit(self, polygon: Any) -> None:
-        """Test free tier rate limiting."""
-        from time import time
+    @pytest.mark.parametrize(
+        ("free", "elapsed", "expected"),
+        [(True, 3.0, [10.0]), (True, 100.0, []), (False, 0.0, [])],
+        ids=["too soon", "long enough", "paid"],
+    )
+    def test_obey_free_limit(
+        self,
+        polygon: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        free: bool,
+        elapsed: float,
+        expected: list[float],
+    ) -> None:
+        """Test the free tier waits out what is left of the delay."""
+        waits: list[float] = []
+        monkeypatch.setattr("hyperdrive.DataSource.time", lambda: 1000.0)
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", waits.append)
+        polygon.free = free
+        polygon.last_api_call_time = 1000.0 - elapsed
 
-        polygon.free = True
-        polygon.last_api_call_time = time() - 100  # 100 seconds ago
-        # Should not delay since enough time has passed
-        polygon.obey_free_limit(C.POLY_FREE_DELAY)
+        polygon.obey_free_limit(13.0)
+
+        assert waits == expected
 
     def test_get_intraday_skips_empty_day(self, polygon: Any) -> None:
         """Test a day without bars is skipped and later days are still requested."""
@@ -1513,7 +1599,7 @@ class TestAlpacaDataOHLC:
             "bars": {
                 "AAPL": [
                     {
-                        "t": "2024-01-01T00:00:00Z",
+                        "t": "2024-01-02T05:00:00Z",
                         "o": 100.0,
                         "h": 105.0,
                         "l": 99.0,
@@ -1528,37 +1614,27 @@ class TestAlpacaDataOHLC:
         }
 
     def test_get_ohlc(
-        self,
-        alpaca_data: Any,
-        mock_alpaca_api: responses.RequestsMock,
-        mock_file_ops: dict[str, MagicMock],
+        self, alpaca_data: Any, mock_alpaca_api: responses.RequestsMock
     ) -> None:
-        """Test getting OHLC data from Alpaca."""
-        # Add the actual bars endpoint mock with proper response
+        """Test stock bars come back renamed and dated in New York."""
         mock_alpaca_api.add(
             responses.GET,
             "https://data.alpaca.markets/v2/stocks/bars",
-            json={
-                "bars": {
-                    "AAPL": [
-                        {
-                            "t": "2024-01-01T00:00:00Z",
-                            "o": 100.0,
-                            "h": 105.0,
-                            "l": 99.0,
-                            "c": 103.0,
-                            "v": 1000000,
-                            "vw": 102.0,
-                            "n": 1000,
-                        }
-                    ]
-                },
-                "next_page_token": None,
-            },
+            json=self.alpaca_bars(),
         )
-        mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
         df = alpaca_data.get_ohlc(symbol="AAPL", timeframe="1m")
-        assert C.TIME in df.columns
+        assert df.to_dict("records") == [
+            {
+                C.TIME: pd.Timestamp("2024-01-02"),
+                C.OPEN: 100.0,
+                C.HIGH: 105.0,
+                C.LOW: 99.0,
+                C.CLOSE: 103.0,
+                C.VOL: 1000000,
+                C.AVG: 102.0,
+                C.TRADES: 1000,
+            }
+        ]
 
     def test_get_ohlc_uses_request_timeout(
         self, alpaca_data: Any, mock_file_ops: dict[str, MagicMock]
@@ -1617,7 +1693,7 @@ class TestMarketDataIntraday:
         mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
 
         result = market_data.save_intraday(symbol="AAPL")
-        assert len(result) == 1
+        assert result == [str(tmp_path / "AAPL_2024-01-01.csv")]
 
     def test_save_intraday_skips_a_day_without_bars(
         self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
@@ -1639,65 +1715,33 @@ class TestMarketDataIntraday:
 
         assert [Path(name).name for name in saved] == ["2024-01-02", "2024-01-04"]
 
-    def test_obey_free_limit_with_delay(self, market_data: Any) -> None:
-        """Test obey_free_limit when delay is needed."""
-        from time import time
-
-        market_data.free = True
-        market_data.last_api_call_time = time()  # Just called
-        # Should add delay
-        market_data.obey_free_limit(0.01)
-        # No assertion needed - just testing no error
-
-
-class TestIndicesExtended:
-    """Extended tests for Indices class."""
-
-    def test_get_ndx_with_date(
-        self, indices: Any, mock_file_ops: dict[str, MagicMock]
-    ) -> None:
-        """Test getting NDX with specific date."""
-        from datetime import datetime
-
-        mock_file_ops["reader"].load_csv.return_value = SAMPLE_NDX.copy()
-        ndx = indices.get_ndx(date=datetime(2024, 1, 1))
-        assert {C.TIME, C.SYMBOL, C.DELTA}.issubset(ndx.columns)
-
-    def test_get_ndx_string_date(
-        self, indices: Any, mock_file_ops: dict[str, MagicMock]
-    ) -> None:
-        """Test getting NDX with string date."""
-        mock_file_ops["reader"].load_csv.return_value = SAMPLE_NDX.copy()
-        ndx = indices.get_ndx(date="2024-01-01")
-        assert C.SYMBOL in ndx.columns
-
 
 class TestPolygonExtended:
     """Extended tests for Polygon class."""
 
-    def test_get_intraday(
-        self,
-        polygon: Any,
-        mock_polygon_client: MagicMock,
-        mock_file_ops: dict[str, MagicMock],
-    ) -> None:
-        """Test getting intraday data from Polygon."""
-        # Create mock aggregate data
-        mock_agg = MagicMock()
-        mock_agg.timestamp = 1704067200000  # 2024-01-01 00:00:00
-        mock_agg.open = 100.0
-        mock_agg.high = 105.0
-        mock_agg.low = 99.0
-        mock_agg.close = 103.0
-        mock_agg.volume = 1000000
-        mock_agg.vwap = 102.0
-        mock_agg.transactions = 500
+    def test_get_intraday(self, polygon: Any, mock_polygon_client: MagicMock) -> None:
+        """Test a day holds only that New York date's bars, renamed."""
+        polygon.obey_free_limit = MagicMock()
+        polygon.traveller.dates_in_range = lambda timeframe: ["2024-03-11"]
+        mock_polygon_client.get_aggs.return_value = [
+            polygon_bar("2024-03-11 13:30"),  # 09:30 in New York
+            polygon_bar("2024-03-12 04:30"),  # 00:30 the next day
+        ]
 
-        mock_polygon_client.list_aggs.return_value = [mock_agg]
-        mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
+        [df] = polygon.get_intraday(symbol="AAPL", timeframe="1d")
 
-        dfs = list(polygon.get_intraday(symbol="AAPL", timeframe="5d"))
-        assert len(dfs) >= 0  # May group by date
+        assert df.to_dict("records") == [
+            {
+                C.TIME: pd.Timestamp("2024-03-11 09:30"),
+                C.OPEN: 100.0,
+                C.HIGH: 105.0,
+                C.LOW: 99.0,
+                C.CLOSE: 103.0,
+                C.VOL: 1000000,
+                C.AVG: 102.0,
+                C.TRADES: 500,
+            }
+        ]
 
 
 class TestLaborStatsExtended:
@@ -1719,20 +1763,27 @@ class TestLaborStatsExtended:
 class TestMarketDataStandardize:
     """Tests for MarketData standardization methods."""
 
-    def test_standardize_ohlc_with_symbol(self, market_data: Any) -> None:
-        """Test OHLC standardization adds symbol."""
+    def test_standardize_ohlc_sorts_and_fills_volume(self, market_data: Any) -> None:
+        """Test OHLC rows are sorted by time and volumes are whole numbers."""
         raw = pd.DataFrame(
             {
-                "date": pd.date_range("2020-01-01", periods=3, freq="D"),
-                "open": [100.0, 101.0, 102.0],
-                "high": [105.0, 106.0, 107.0],
-                "low": [99.0, 100.0, 101.0],
-                "close": [103.0, 104.0, 105.0],
-                "volume": [1000, 2000, 3000],
+                "date": ["2020-01-02", "2020-01-01"],
+                "open": [101.0, 100.0],
+                "high": [106.0, 105.0],
+                "low": [100.0, 99.0],
+                "close": [104.0, 103.0],
+                "volume": [2000.0, float("nan")],
             }
         )
         result = market_data.standardize_ohlc("AAPL", raw)
-        assert C.SYMBOL in result.columns.tolist() or True  # May or may not add symbol
+        columns = [C.TIME, C.OPEN, C.HIGH, C.LOW, C.CLOSE, C.VOL]
+        assert result.to_dict("records") == [
+            dict(zip(columns, row, strict=True))
+            for row in (
+                ("2020-01-01", 100.0, 105.0, 99.0, 103.0, 0),
+                ("2020-01-02", 101.0, 106.0, 100.0, 104.0, 2000),
+            )
+        ]
 
     def test_standardize_ndx(
         self, market_data: Any, mock_file_ops: dict[str, MagicMock]
@@ -1765,50 +1816,87 @@ class TestAlpacaDataExtended:
 
 
 class TestMarketDataSaveWithExistingFiles:
-    """Tests for save methods when file already exists (covering removal paths)."""
+    """A save merges over the copy in S3, whatever the local file holds."""
 
-    def test_save_dividends_with_existing(
+    @pytest.fixture
+    def store_csv(
         self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
-    ) -> None:
-        """Test save_dividends when file exists (line 98)."""
-        div_path = tmp_path / "dividends.csv"
-        div_path.write_text("old,data")  # Create existing file
-        assert div_path.exists()
+    ) -> Callable[[str, str], Path]:
+        """Put a CSV in S3 for a PathFinder method, beside another local file."""
 
-        market_data.finder.get_dividends_path = lambda s, p: str(div_path)
-        mock_file_ops["reader"].update_df.return_value = SAMPLE_DIVIDENDS.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
+        def store(path_name: str, text: str) -> Path:
+            path = tmp_path / "stored.csv"
+            path.write_text("local,file\n1,2\n")
+            setattr(market_data.finder, path_name, lambda *args: str(path))
+            mock_file_ops["store"].download_file.side_effect = lambda key: Path(
+                key
+            ).write_text(text)
+            market_data.reader = FileReader()
+            market_data.writer = FileWriter()
+            return path
 
-        result = market_data.save_dividends(symbol="AAPL")
-        assert result == str(div_path)
-
-    def test_save_splits_with_existing(
-        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
-    ) -> None:
-        """Test save_splits when file exists (line 128)."""
-        splits_path = tmp_path / "splits.csv"
-        splits_path.write_text("old,data")
-
-        market_data.finder.get_splits_path = lambda s, p: str(splits_path)
-        mock_file_ops["reader"].update_df.return_value = SAMPLE_SPLITS.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
-
-        result = market_data.save_splits(symbol="AAPL")
-        assert result == str(splits_path)
+        return store
 
     def test_save_ohlc_with_existing(
-        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
+        self, market_data: Any, store_csv: Callable[[str, str], Path]
     ) -> None:
-        """Test save_ohlc when file exists (line 166)."""
-        ohlc_path = tmp_path / "ohlc.csv"
-        ohlc_path.write_text("old,data")
+        """Test fetched bars replace the stored ones for their dates only."""
+        path = store_csv(
+            "get_ohlc_path", "Time,Close\n2024-01-02,10.0\n2024-01-03,11.0\n"
+        )
+        market_data.get_ohlc = lambda **kwargs: pd.DataFrame(
+            {
+                C.TIME: pd.to_datetime(["2024-01-03", "2024-01-04"]),
+                C.CLOSE: [11.5, 12.0],
+            }
+        )
 
-        market_data.finder.get_ohlc_path = lambda s, p: str(ohlc_path)
-        mock_file_ops["reader"].update_df.return_value = SAMPLE_OHLC.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
+        assert market_data.save_ohlc(symbol="AAPL") == str(path)
+        assert path.read_text() == (
+            "Time,Close\n2024-01-02,10.0\n2024-01-03,11.5\n2024-01-04,12.0\n"
+        )
 
-        result = market_data.save_ohlc(symbol="AAPL")
-        assert result == str(ohlc_path)
+    def test_save_intraday_with_existing_file(
+        self, market_data: Any, store_csv: Callable[[str, str], Path]
+    ) -> None:
+        """Test fetched minutes replace the stored ones for their times only."""
+        path = store_csv(
+            "get_intraday_path",
+            "Time,Close\n2024-01-02 09:30,10.0\n2024-01-02 09:31,11.0\n",
+        )
+        market_data.get_intraday = lambda **kwargs: [
+            pd.DataFrame(
+                {
+                    C.TIME: pd.to_datetime(["2024-01-02 09:31", "2024-01-02 09:32"]),
+                    C.CLOSE: [11.5, 12.0],
+                }
+            )
+        ]
+
+        assert market_data.save_intraday(symbol="AAPL") == [str(path)]
+        assert path.read_text() == (
+            "Time,Close\n2024-01-02 09:30,10.0\n"
+            "2024-01-02 09:31,11.5\n2024-01-02 09:32,12.0\n"
+        )
+
+    def test_save_ndx_with_existing(
+        self, market_data: Any, store_csv: Callable[[str, str], Path]
+    ) -> None:
+        """Test today's changes are added after the stored constituents."""
+        path = store_csv(
+            "get_ndx_path",
+            "Time,Symbol,Delta\n2024-01-01,AAPL,+\n2024-01-01,MSFT,+\n",
+        )
+        market_data.get_latest_ndx = lambda **kwargs: pd.DataFrame(
+            {C.SYMBOL: ["AAPL", "NVDA"]}
+        )
+
+        assert market_data.save_ndx() == str(path)
+        today = datetime.now().strftime(C.DATE_FMT)
+        assert path.read_text() == (
+            "Time,Symbol,Delta\n2024-01-01,AAPL,+\n2024-01-01,MSFT,+\n"
+            f"{today},MSFT,-\n{today},NVDA,+\n"
+        )
 
 
 class TestMarketDataGetMethods:
@@ -1837,41 +1925,6 @@ class TestMarketDataGetMethods:
         assert len(dfs) == 1
 
 
-class TestMarketDataSaveMoreMethods:
-    """Tests for more save methods with file removal."""
-
-    def test_save_unemployment_rate_with_existing(
-        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
-    ) -> None:
-        """Test save_unemployment_rate when file exists (line 224)."""
-        un_path = tmp_path / "unemployment.csv"
-        un_path.write_text("old,data")
-
-        market_data.finder.get_unemployment_path = lambda: str(un_path)
-        mock_file_ops["reader"].update_df.return_value = SAMPLE_UNEMPLOYMENT.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
-
-        result = market_data.save_unemployment_rate()
-        assert result == str(un_path)
-
-    def test_save_ndx_with_existing(
-        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
-    ) -> None:
-        """Test save_ndx when file exists (line 398)."""
-        ndx_path = tmp_path / "ndx.csv"
-        ndx_path.write_text("old,data")
-
-        market_data.finder.get_ndx_path = lambda: str(ndx_path)
-        mock_file_ops["reader"].load_csv.return_value = SAMPLE_NDX.copy()
-        # Mock get_latest_ndx to return specific data
-        market_data.get_latest_ndx = lambda **kw: SAMPLE_NDX.copy()
-        mock_file_ops["reader"].update_df.return_value = SAMPLE_NDX.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
-
-        result = market_data.save_ndx()
-        assert result == str(ndx_path)
-
-
 class TestMarketDataEmptyDataFrames:
     """Tests for DataSource methods with empty DataFrames."""
 
@@ -1882,29 +1935,6 @@ class TestMarketDataEmptyDataFrames:
         assert C.TIME in result.columns
         assert C.SYMBOL in result.columns
         assert C.DELTA in result.columns
-
-    def test_save_intraday_with_existing_file(
-        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
-    ) -> None:
-        """Test save_intraday when file already exists (line 195)."""
-        # Create existing file
-        intraday_path = tmp_path / "intraday_test.csv"
-        intraday_path.write_text("old,data")
-
-        intraday_df = pd.DataFrame(
-            {
-                C.TIME: pd.date_range("2024-01-01 09:30", periods=5, freq="1min"),
-                "open": [100.0] * 5,
-            }
-        )
-
-        market_data.get_intraday = lambda **kw: [intraday_df]
-        market_data.finder.get_intraday_path = lambda s, d, p: str(intraday_path)
-        mock_file_ops["reader"].update_df.return_value = intraday_df
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
-
-        result = market_data.save_intraday(symbol="AAPL")
-        assert len(result) == 1
 
 
 class TestAlpacaDataCryptoOHLC:
