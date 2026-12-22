@@ -57,6 +57,10 @@ NDX_MAX_API_AGE_DAYS = 7
 S2F_LOST_COINS = 1_000_000
 S2F_INTERCEPT = -1.84
 S2F_EXPONENT = 3.36
+# Bitview promises no uptime and the scripts ask once or twice, so a call keeps
+# trying for a minute.
+BITVIEW_TRIES = 4
+BITVIEW_DELAY = 20
 
 
 class MarketData:
@@ -1494,6 +1498,8 @@ class Bitview(MarketData):
             df = self.standardize_sopr(df[df["date"] < today].dropna())
             return self.reader.data_in_timeframe(df, C.TIME, timeframe)
 
+        kwargs["retries"] = max(kwargs.get("retries", 0), BITVIEW_TRIES)
+        kwargs["delay"] = max(kwargs.get("delay", 0), BITVIEW_DELAY)
         try:
             return self.try_again(func=_get_sopr, timeframe=timeframe, **kwargs)
         except Exception as e:

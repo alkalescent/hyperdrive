@@ -1230,10 +1230,13 @@ class TestBitview:
 
     @responses.activate
     def test_retry(self, bitview: Any) -> None:
-        """Ask again after a failure."""
-        responses.get(self.url, status=503)
+        """Ask four times in a minute, also for a caller that wants one try."""
+        for _ in range(3):
+            responses.get(self.url, status=503)
         responses.get(self.url, SAMPLE_BITVIEW_SOPR)
-        assert len(bitview.get_sopr()) == 2
+        with patch("hyperdrive.DataSource.sleep") as sleep:
+            assert len(bitview.get_sopr(retries=1)) == 2
+        assert [call.args for call in sleep.call_args_list] == [(20,)] * 3
 
     @responses.activate
     def test_stored_rows_stand_in(
@@ -1264,6 +1267,7 @@ class TestBitview:
         bitview.reader.load_csv.side_effect = lambda path: stored.copy()
         with pytest.raises(Exception, match="Invalid response from Bitview"):
             bitview.get_sopr(retries=1)
+        assert len(responses.calls) == 4
 
 
 # These belong to the Glassnode client that DataSource.py comments out.
