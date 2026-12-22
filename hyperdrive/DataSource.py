@@ -362,7 +362,7 @@ class MarketData:
         timeframe: str = "max",
         extra_hrs: bool = False,
         **kwargs: Any,
-    ) -> Generator[pd.DataFrame, None, None] | None:
+    ) -> Generator[pd.DataFrame, None, None]:
         """Get cached intraday data for a symbol.
 
         Args:
@@ -395,20 +395,18 @@ class MarketData:
             List of paths to saved files.
         """
         symbol = kwargs["symbol"]
-        dfs = self.get_intraday(**kwargs)
         filenames = []
 
-        if dfs:
-            for df in dfs:
-                date = df[C.TIME].iloc[0].strftime(C.DATE_FMT)
-                filename = self.finder.get_intraday_path(symbol, date, self.provider)
-                if os.path.exists(filename):
-                    os.remove(filename)
-                save_fmt = f"{C.DATE_FMT} {C.TIME_FMT}"
-                df = self.reader.update_df(filename, df, C.TIME, save_fmt)
-                self.writer.update_csv(filename, df)
-                if os.path.exists(filename):
-                    filenames.append(filename)
+        for df in self.get_intraday(**kwargs):
+            date = df[C.TIME].iloc[0].strftime(C.DATE_FMT)
+            filename = self.finder.get_intraday_path(symbol, date, self.provider)
+            if os.path.exists(filename):
+                os.remove(filename)
+            save_fmt = f"{C.DATE_FMT} {C.TIME_FMT}"
+            df = self.reader.update_df(filename, df, C.TIME, save_fmt)
+            self.writer.update_csv(filename, df)
+            if os.path.exists(filename):
+                filenames.append(filename)
         return filenames
 
     def get_unemployment_rate(
@@ -1220,7 +1218,7 @@ class Polygon(MarketData):
         timeframe: str = "max",
         extra_hrs: bool = False,
         **kwargs: Any,
-    ) -> Generator[pd.DataFrame, None, None] | None:
+    ) -> Generator[pd.DataFrame, None, None]:
         """Fetch intraday data from Polygon API.
 
         Args:
