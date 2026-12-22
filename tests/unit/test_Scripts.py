@@ -22,15 +22,15 @@ RECENT_SCRIPTS = [
 ]
 
 HISTORICAL_SCRIPTS = [
-    ("scripts.update_hist_dividends", "update_poly_dividends", "save_dividends"),
-    ("scripts.update_hist_splits", "update_poly_splits", "save_splits"),
+    # Of 100 symbols, two scripts find the last one outside the stored list: a
+    # coin for the minute bars, a Nasdaq 100 member for the daily prices.
+    ("scripts.update_hist_dividends", "Polygon", "save_dividends", "max", 100),
+    ("scripts.update_hist_intraday", "Polygon", "save_intraday", "30d", 99),
+    ("scripts.update_hist_ohlc", "AlpacaData", "save_ohlc", "10y", 99),
+    ("scripts.update_hist_splits", "Polygon", "save_splits", "max", 100),
 ]
 
-ALL_SCRIPTS = [
-    *(case[0] for case in RECENT_SCRIPTS),
-    *(case[0] for case in HISTORICAL_SCRIPTS),
-    "scripts.update_hist_ohlc",
-]
+ALL_SCRIPTS = [case[0] for case in [*RECENT_SCRIPTS, *HISTORICAL_SCRIPTS]]
 
 
 class Counter:
@@ -110,49 +110,42 @@ def test_recent_main_fails_when_symbols_are_missed(
         assert module.main() == exit_code
 
 
-@pytest.mark.parametrize("module_name", [case[0] for case in HISTORICAL_SCRIPTS])
-def test_historical_main_uses_spawn_and_slice(module_name: str) -> None:
-    """Preserve the historical scripts' second-half symbol scope."""
+@pytest.mark.parametrize(
+    ("module_name", "provider_name", "save_name", "timeframe", "stocks"),
+    HISTORICAL_SCRIPTS,
+)
+@pytest.mark.parametrize(("missed", "exit_code"), [(5, 0), (6, 1), (100, 1)])
+def test_historical_main_fails_when_symbols_are_missed(
+    module_name: str,
+    provider_name: str,
+    save_name: str,
+    timeframe: str,
+    stocks: int,
+    missed: int,
+    exit_code: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Try every symbol, and fail a run that updates less than 95% of them."""
     module = load_script(module_name)
-    symbols = [f"S{index}" for index in range(252)]
-    market = MagicMock()
-    market.get_symbols.return_value = symbols
-    context = MagicMock()
+    symbols = [f"S{index:02}" for index in range(100)]
+    monkeypatch.setenv("POLYGON", "token")
+    monkeypatch.setattr(C, "CI", False)
+    monkeypatch.setattr(C, "POLY_CRYPTO_SYMBOLS", symbols[99:])
+    clock = MagicMock()
+    clock.now.return_value.hour = 12
+    monkeypatch.setattr(module, "datetime", clock, raising=False)
+    provider = MagicMock(provider="polygon")
+    provider.get_symbols.return_value = symbols[:stocks]
+    provider.get_ndx.return_value = pd.DataFrame({C.SYMBOL: symbols[98:]})
+    save = getattr(provider, save_name)
+    save.side_effect = [ConnectionError()] * missed + [[]] * (100 - missed)
 
-    with (
-        patch.object(module, "MarketData", return_value=market),
-        patch.object(module, "get_context", return_value=context) as get_context,
-        patch.object(module, "Polygon") as provider_class,
-    ):
-        result = module.main()
+    with patch.object(module, provider_name, return_value=provider):
+        assert module.main() == exit_code
 
-    get_context.assert_called_once_with("spawn")
-    context.Process.return_value.start.assert_called_once_with()
-    context.Process.return_value.join.assert_called_once_with()
-    provider_class.assert_not_called()
-    assert context.Process.call_args.kwargs["args"] == (symbols[250:],)
-    assert result == 0
-
-
-def test_historical_ohlc_main_uses_spawn() -> None:
-    """Build the historical Alpaca scope before spawning its worker."""
-    module = load_script("scripts.update_hist_ohlc")
-    market = MagicMock()
-    market.get_symbols.return_value = ["MSFT", "AAPL"]
-    market.get_ndx.return_value = pd.DataFrame({C.SYMBOL: ["AAPL", "NVDA"]})
-    context = MagicMock()
-
-    with (
-        patch.object(module, "MarketData", return_value=market),
-        patch.object(module, "get_context", return_value=context) as get_context,
-        patch.object(module, "AlpacaData") as provider_class,
-    ):
-        result = module.main()
-
-    get_context.assert_called_once_with("spawn")
-    provider_class.assert_not_called()
-    assert context.Process.call_args.kwargs["args"] == (["AAPL", "MSFT", "NVDA"],)
-    assert result == 0
+    assert [call.kwargs for call in save.call_args_list] == [
+        {"symbol": symbol, "timeframe": timeframe} for symbol in symbols
+    ]
 
 
 @pytest.mark.parametrize(("module_name", "worker_name", "save_name"), RECENT_SCRIPTS)
@@ -181,42 +174,6 @@ def test_recent_worker_owns_provider(
     save.assert_called_once()
     assert save.call_args.kwargs.get("retries", C.DEFAULT_RETRIES) > 1
     assert counter.value == 1
-
-
-@pytest.mark.parametrize(
-    ("module_name", "worker_name", "save_name"), HISTORICAL_SCRIPTS
-)
-def test_historical_worker_owns_provider(
-    module_name: str,
-    worker_name: str,
-    save_name: str,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Construct historical Polygon providers inside their workers."""
-    module = load_script(module_name)
-    monkeypatch.setattr(module.C, "CI", False)
-    provider = MagicMock(provider="polygon")
-
-    with patch.object(module, "Polygon", return_value=provider) as provider_class:
-        getattr(module, worker_name)(["AAPL"])
-
-    provider_class.assert_called_once_with()
-    getattr(provider, save_name).assert_called_once()
-
-
-def test_historical_ohlc_worker_owns_provider(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Construct the historical Alpaca provider inside its worker."""
-    module = load_script("scripts.update_hist_ohlc")
-    monkeypatch.setattr(module.C, "CI", False)
-    provider = MagicMock(provider="alpaca")
-
-    with patch.object(module, "AlpacaData", return_value=provider) as provider_class:
-        module.update_alpc_ohlc(["AAPL"])
-
-    provider_class.assert_called_once_with(paper=module.C.TEST)
-    provider.save_ohlc.assert_called_once_with(symbol="AAPL", timeframe="10y")
 
 
 def test_ohlc_worker_uses_timeframe_override(

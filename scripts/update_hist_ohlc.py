@@ -1,18 +1,19 @@
 """Update historical OHLC data from Alpaca."""
 
 import os
-from multiprocessing import get_context
 
 from hyperdrive import Constants as C
 from hyperdrive.Constants import PathFinder
-from hyperdrive.DataSource import AlpacaData, MarketData
+from hyperdrive.DataSource import AlpacaData
 
 TIMEFRAME = "10y"
 
 
-def update_alpc_ohlc(symbols: list[str]) -> None:
-    """Update OHLC data with a client owned by this worker."""
+def main() -> int:
+    """Store years of daily prices, and fail when too many symbols are missed."""
     alpaca = AlpacaData(paper=C.TEST)
+    symbols = sorted({*alpaca.get_symbols(), *alpaca.get_ndx()[C.SYMBOL]})
+    updated = 0
     for symbol in symbols:
         filename = PathFinder().get_ohlc_path(
             symbol=symbol,
@@ -20,25 +21,16 @@ def update_alpc_ohlc(symbols: list[str]) -> None:
         )
         try:
             alpaca.save_ohlc(symbol=symbol, timeframe=TIMEFRAME)
+            updated += 1
         except Exception as error:
             print(f"Alpaca OHLC update failed for {symbol}.")
             print(error)
         finally:
             if C.CI and os.path.exists(filename):
                 os.remove(filename)
-
-
-def main() -> int:
-    """Run the historical OHLC worker with spawn-based multiprocessing."""
-    market = MarketData()
-    stocks = market.get_symbols()
-    ndx = list(market.get_ndx()[C.SYMBOL])
-    symbols = sorted(set(stocks).union(ndx))
-    context = get_context("spawn")
-    process = context.Process(target=update_alpc_ohlc, args=(symbols,))
-    process.start()
-    process.join()
-    return 0
+    if symbols:
+        return 0 if updated / len(symbols) >= C.SCRIPT_FAILURE_THRESHOLD else 1
+    return 1
 
 
 if __name__ == "__main__":
