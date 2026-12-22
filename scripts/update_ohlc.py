@@ -10,6 +10,9 @@ from hyperdrive.Constants import PathFinder
 from hyperdrive.DataSource import AlpacaData, Indices, MarketData, Polygon
 
 DEFAULT_WORKER_TIMEOUT_SECONDS = 60 * 60
+# A long weekend leaves three days without bars, and a window without bars
+# counts as a failure for every stock.
+DEFAULT_TIMEFRAME = "5d"
 
 
 def _limit_symbols(symbols: list[str], env_name: str) -> list[str]:
@@ -63,7 +66,7 @@ def _update_symbol(
     started = monotonic()
     print(f"{label}: starting", flush=True)
     try:
-        timeframe = os.environ.get("OHLC_TIMEFRAME") or C.FEW_DAYS
+        timeframe = os.environ.get("OHLC_TIMEFRAME") or DEFAULT_TIMEFRAME
         source.save_ohlc(
             symbol=api_symbol,
             timeframe=timeframe,
