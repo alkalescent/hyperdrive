@@ -38,7 +38,7 @@ jobs:
     - name: Install uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
     
     - name: Install dependencies
       run: make ci
@@ -96,7 +96,7 @@ jobs:
     - name: Install uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
     
     - name: Calculate PyPI version
       id: set-version
@@ -213,7 +213,7 @@ jobs:
     - name: Install uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
     
     - name: Install dependencies from PyPI
       run: |
@@ -298,7 +298,7 @@ jobs:
     - name: Install uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
 
     - name: Build wheel
       run: uv build --wheel --out-dir "$RUNNER_TEMP/dist"
@@ -348,7 +348,7 @@ jobs:
     - name: Install uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
 
     - name: Refuse an untagged build
       run: |
@@ -385,7 +385,7 @@ jobs:
         python-version: '3.11'
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
     - run: make ci
     - name: Import update_api
       # main() runs only under __main__, so the import builds no clients.
@@ -426,7 +426,7 @@ jobs:
         python-version: '3.11'
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
     - run: make ci
     - name: Update indices
       env:
@@ -453,7 +453,7 @@ jobs:
         python-version: '3.11'
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
     - run: make ci
     - name: Update OHLC
       env:
@@ -478,7 +478,7 @@ jobs:
         python-version: '3.11'
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
     - run: make ci
     - name: Decrypt scripts
       env:
@@ -507,7 +507,7 @@ jobs:
         python-version: '3.11'
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
     - run: make ci
     - name: Decrypt scripts
       env:
@@ -536,7 +536,7 @@ jobs:
         python-version: '3.11'
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
     - run: make ci
     - name: Create visualization
       env:
@@ -557,7 +557,7 @@ jobs:
         python-version: '3.11'
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
     - run: make ci
     - name: Decrypt scripts
       env:
@@ -591,7 +591,7 @@ jobs:
         python-version: '3.11'
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
     - run: make ci
     - name: Update API
       env:
@@ -616,7 +616,7 @@ jobs:
         python-version: '3.11'
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
-        prune-cache: true
+        enable-cache: false
     - run: make ci
     - name: Execute order
       env:
