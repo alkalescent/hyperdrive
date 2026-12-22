@@ -34,10 +34,14 @@ def aws_credentials() -> None:
 
 
 @pytest.fixture
-def mock_s3(aws_credentials: None) -> Any:
+def mock_s3(
+    aws_credentials: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Any:
     """Create a mock S3 environment using moto."""
     from unittest.mock import patch
 
+    # Keys download to relative paths, which must not land in the checkout.
+    monkeypatch.chdir(tmp_path)
     with mock_aws():
         # Create the S3 bucket
         conn = boto3.resource("s3", region_name="us-east-1")
@@ -181,18 +185,11 @@ class TestStore:
         assert store.key_exists("non_existent_file.txt") is False
 
     def test_download_file(self, store: Store, s3_bucket: Any, tmp_path: Path) -> None:
-        """Test downloading a file from S3."""
-        download_path = tmp_path / "data" / "symbols.csv"
+        """Test a key is saved under the same relative path."""
+        store.download_file("data/symbols.csv")
 
-        # Should not exist locally yet
-        assert not download_path.exists()
-
-        # Download the file
-        s3_key = os.path.relpath(download_path, tmp_path).replace(os.sep, "/")
-        store.download_file(s3_key)
-
-        # Note: In the real Store, this would create the file locally
-        # For unit tests, we verify the S3 interaction worked
+        saved = tmp_path / "data" / "symbols.csv"
+        assert saved.read_bytes() == b"Symbol,Name\nAAPL,Apple"
 
     def test_download_file_not_found(
         self, store: Store, s3_bucket: Any, tmp_path: Path
@@ -290,21 +287,31 @@ class TestStore:
         # File was just created, so delta should be small
         assert delta.total_seconds() < 10
 
-    def test_key_exists_with_download(self, store: Store, s3_bucket: Any) -> None:
-        """Test key_exists with download=True (line 58)."""
-        # Key exists and should download
+    def test_key_exists_with_download(
+        self, store: Store, s3_bucket: Any, tmp_path: Path
+    ) -> None:
+        """Test key_exists with download=True saves the key it finds."""
         result = store.key_exists("data/symbols.csv", download=True)
         assert result is True
+        assert (tmp_path / "data" / "symbols.csv").exists()
 
     def test_key_exists_download_not_found(self, store: Store, s3_bucket: Any) -> None:
         """Test key_exists with download=True for non-existent file."""
         result = store.key_exists("non_existent.txt", download=True)
         assert result is False
 
-    def test_download_dir(self, store: Store, s3_bucket: Any) -> None:
-        """Test downloading a directory from S3."""
-        # Should not raise
+    def test_download_dir(self, store: Store, s3_bucket: Any, tmp_path: Path) -> None:
+        """Test every key under the prefix is saved, and no other key."""
+        s3_bucket.put_object(Key="data/ohlc/AAPL.csv", Body=b"Time,Open\n")
+
         store.download_dir("data/")
+
+        saved = [
+            path.relative_to(tmp_path).as_posix()
+            for path in tmp_path.rglob("*")
+            if path.is_file()
+        ]
+        assert sorted(saved) == ["data/ohlc/AAPL.csv", "data/symbols.csv"]
 
     def test_download_dir_rejects_key_outside_working_dir(
         self,

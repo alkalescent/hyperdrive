@@ -1,7 +1,5 @@
 """Tests for the Utils module."""
 
-import os
-
 import pytest
 
 from hyperdrive import Constants as C
@@ -10,34 +8,49 @@ from hyperdrive.Utils import SwissArmyKnife
 knife = SwissArmyKnife()
 
 
-class Example:
-    """Example class for testing attribute manipulation."""
+class Bucket:
+    """An object that holds the attribute to replace."""
 
     def __init__(self) -> None:
-        """Initialize example with default attributes."""
-        self.var = "old"
-        self.bucket_name = "random"
+        """Start on the live bucket."""
+        self.bucket_name = "live-bucket"
 
 
-ex = Example()
+class Source:
+    """An object that reaches the attribute through another one."""
+
+    def __init__(self) -> None:
+        """Hold a store and a plain value."""
+        self.provider = "polygon"
+        self.store = Bucket()
 
 
 class TestSwissArmyKnife:
     """Tests for the SwissArmyKnife utility class."""
 
     def test_replace_attr(self) -> None:
-        """Test replacing and adding attributes on objects."""
-        assert ex.var == "old"
-        knife.replace_attr(ex, "var", "new")
-        assert ex.var == "new"
-        attr_name = "absent"
-        knife.replace_attr(ex, attr_name, "present")
-        with pytest.raises(AttributeError):
-            _ = getattr(ex, attr_name)
+        """Test an attribute is replaced on the object and on nested ones."""
+        source = Source()
+        knife.replace_attr(source, "provider", "alpaca")
+        assert source.provider == "alpaca"
+        knife.replace_attr(source, "bucket_name", "dev-bucket")
+        assert source.store.bucket_name == "dev-bucket"
 
-    def test_use_dev(self) -> None:
-        """Test switching to dev bucket configuration."""
-        assert ex.bucket_name == "random"
-        if not C.CI:
-            dev_ex = knife.use_dev(ex)
-            assert dev_ex.bucket_name == os.environ["S3_DEV_BUCKET"]
+    def test_replace_attr_adds_nothing(self) -> None:
+        """Test an attribute found nowhere is not created."""
+        source = Source()
+        knife.replace_attr(source, "absent", "present")
+        assert not hasattr(source, "absent")
+        assert not hasattr(source.store, "absent")
+
+    @pytest.mark.parametrize(
+        ("ci", "bucket"), [(False, "dev-bucket"), (True, "live-bucket")]
+    )
+    def test_use_dev(
+        self, monkeypatch: pytest.MonkeyPatch, ci: bool, bucket: str
+    ) -> None:
+        """Test a nested store moves to the dev bucket, except in CI."""
+        monkeypatch.setattr(C, "CI", ci)
+        monkeypatch.setenv("S3_DEV_BUCKET", "dev-bucket")
+
+        assert knife.use_dev(Source()).store.bucket_name == bucket
