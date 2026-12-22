@@ -578,11 +578,12 @@ class Kraken(CEX):
             Standardized order data.
 
         Raises:
-            TimeoutError: If the order could not be read before the time was up.
+            TimeoutError: If the last read failed when the time was up. What an
+                earlier read showed may no longer be true.
         """
-        order: dict[str, Any] = {}
         deadline = monotonic() + C.ORDER_FILL_TIMEOUT
         while True:
+            order: dict[str, Any] = {}
             try:
                 order = self.get_order(order_id)
             except Exception as error:

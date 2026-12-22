@@ -5,6 +5,7 @@ for fast, deterministic, offline testing.
 """
 
 import io
+import itertools
 import sys
 import urllib.parse
 from collections.abc import Generator
@@ -706,11 +707,13 @@ class TestKrakenAwaitOrder:
         assert order["fills"] == []
         assert fake_clock == [waited]
 
+    @pytest.mark.parametrize("reads", [[], [PLACED]], ids=["never", "while pending"])
     def test_order_that_cannot_be_read_fails(
-        self, kraken: Any, fake_clock: list[float]
+        self, kraken: Any, fake_clock: list[float], reads: list[dict[str, Any]]
     ) -> None:
-        """Without a single read there is nothing to record."""
-        kraken.get_order = MagicMock(side_effect=Exception(["EOrder:Unknown order"]))
+        """An order last read before it traded must not be recorded as pending."""
+        outage = itertools.repeat(Exception(["EService:Unavailable"]))
+        kraken.get_order = MagicMock(side_effect=itertools.chain(reads, outage))
 
         with pytest.raises(TimeoutError, match="OD74VW-UPIQ7-A47XCN"):
             kraken.await_order("OD74VW-UPIQ7-A47XCN")
