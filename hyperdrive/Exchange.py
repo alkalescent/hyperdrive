@@ -128,7 +128,7 @@ class AlpacaEx(CEX):
         for symbol in symbols:
             order = func(symbol, **kwargs)
             # Logged at once, so the order can be found if the run stops here.
-            print(f"Order {order['id']} placed")
+            print(f"Order {order['id']} placed", flush=True)
             if order["status"] == "filled":
                 ended.append(order)
             else:

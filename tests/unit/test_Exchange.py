@@ -4,6 +4,8 @@ This test file mocks all external API calls to Binance, Kraken, and Alpaca
 for fast, deterministic, offline testing.
 """
 
+import io
+import sys
 import urllib.parse
 from collections.abc import Generator
 from time import monotonic
@@ -1145,20 +1147,22 @@ class TestAlpacaUnfilledOrders:
 
         assert error.value.orders == []
 
-    def test_placed_orders_are_logged_when_a_later_one_fails(
-        self, alpaca: Any, capsys: pytest.CaptureFixture[str]
+    def test_placed_order_is_logged_before_the_next_one(
+        self, alpaca: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """An order placed before a failure stands at the broker, so its ID is kept."""
+        """A job that is stopped must leave the ID of every order in its log."""
+        log = io.BytesIO()
+        # A job's output is no terminal, so Python holds lines back until a flush.
+        monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(log))
+        logged = []
 
         def place(symbol: str) -> dict[str, str]:
-            if symbol == "c":
-                raise RuntimeError("insufficient buying power")
-            return {"id": symbol, "status": "filled" if symbol == "a" else "accepted"}
+            logged.append(log.getvalue())
+            return {"id": symbol, "status": "filled"}
 
-        with pytest.raises(RuntimeError, match="insufficient buying power"):
-            alpaca.fill_orders(["a", "b", "c"], place)
+        alpaca.fill_orders(["a", "b"], place)
 
-        assert capsys.readouterr().out == "Order a placed\nOrder b placed\n"
+        assert logged == [b"", b"Order a placed\n"]
 
     def test_order_that_ended_without_a_fill_is_left_out(self, alpaca: Any) -> None:
         """A rejected order changes nothing at the broker, so the rest returns."""
