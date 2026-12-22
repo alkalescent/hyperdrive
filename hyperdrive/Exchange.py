@@ -127,11 +127,11 @@ class AlpacaEx(CEX):
         pending: set[str] = set()
         for symbol in symbols:
             order = func(symbol, **kwargs)
+            # Logged at once, so the order can be found if the run stops here.
+            print(f"Order {order['id']} placed")
             if order["status"] == "filled":
                 ended.append(order)
             else:
-                # Logged at once, so the order can be found if the run stops here.
-                print(f"Order {order['id']} placed")
                 pending.add(order["id"])
 
         timeout = C.ORDER_FILL_TEST_TIMEOUT if self.paper else C.ORDER_FILL_TIMEOUT

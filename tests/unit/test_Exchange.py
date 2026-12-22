@@ -1145,6 +1145,21 @@ class TestAlpacaUnfilledOrders:
 
         assert error.value.orders == []
 
+    def test_placed_orders_are_logged_when_a_later_one_fails(
+        self, alpaca: Any, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """An order placed before a failure stands at the broker, so its ID is kept."""
+
+        def place(symbol: str) -> dict[str, str]:
+            if symbol == "c":
+                raise RuntimeError("insufficient buying power")
+            return {"id": symbol, "status": "filled" if symbol == "a" else "accepted"}
+
+        with pytest.raises(RuntimeError, match="insufficient buying power"):
+            alpaca.fill_orders(["a", "b", "c"], place)
+
+        assert capsys.readouterr().out == "Order a placed\nOrder b placed\n"
+
     def test_order_that_ended_without_a_fill_is_left_out(self, alpaca: Any) -> None:
         """A rejected order changes nothing at the broker, so the rest returns."""
         account = FakeAccount(
