@@ -51,7 +51,6 @@ dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "pytest-xdist>=3.9.0",
-    "ordered-set>=4.1.0",
     # Exact versions: a new ruff can restyle code that make lint checks, and a
     # new ty can report new findings, so each arrives as its own update instead
     # of riding along with a lock file refresh.
@@ -59,7 +58,7 @@ dev = [
     "moto>=5.2.7",
     "pytest-mock>=3.17.0",
     "responses>=0.26.3",
-    "freezegun>=1.5.5",
+    "pyyaml>=6.0.3",
     {include-group = "qr"},
     {include-group = "keepalive"},
     "ty==1.4.0",
