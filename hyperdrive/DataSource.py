@@ -1014,8 +1014,10 @@ class AlpacaData(MarketData):
                 "n": "trades",
             }
             df = df.rename(columns=columns)
+            # The day of a coin starts at midnight UTC, that of a stock in New York.
+            zone = "UTC" if is_crypto else C.TZ
             df["date"] = (
-                pd.to_datetime(df["date"]).dt.tz_convert(C.TZ).dt.tz_localize(None)
+                pd.to_datetime(df["date"]).dt.tz_convert(zone).dt.tz_localize(None)
             )
             storage_symbol = C.ALPC_TO_POLY_CRYPTO.get(symbol, symbol)
             df = self.standardize_ohlc(storage_symbol, df)

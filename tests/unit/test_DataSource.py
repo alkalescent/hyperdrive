@@ -1897,7 +1897,7 @@ class TestAlpacaDataCryptoOHLC:
         alpaca_data.finder.get_ohlc_path = tracking_get_ohlc_path
 
         df = alpaca_data.get_ohlc(symbol="BTC/USD", timeframe="1m")
-        assert C.TIME in df.columns
+        assert df[C.TIME].tolist() == [pd.Timestamp("2024-01-01")]
 
         # Verify that the Polygon-format symbol was used for the path,
         # not the raw Alpaca symbol

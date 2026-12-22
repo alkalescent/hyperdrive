@@ -259,6 +259,55 @@ def test_ohlc_window_reaches_past_a_long_weekend(
         assert last_trading_day in TimeTraveller().dates_in_range(timeframe)
 
 
+def test_ohlc_worker_replaces_coin_prices_stored_a_day_early(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Leave one row per UTC day in a coin's file, with the price of that day."""
+    module = load_script("scripts.update_ohlc")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OHLC_TIMEFRAME", raising=False)
+    monkeypatch.setattr(module.C, "CI", False)
+    monkeypatch.setenv("ALPACA", "test_alpaca_key")
+    monkeypatch.setenv("ALPACA_SECRET", "test_alpaca_secret")
+    today = pd.Timestamp.now("UTC").tz_localize(None).normalize()
+    prices = pd.Series(range(1000), index=pd.date_range(end=today, periods=1000))
+    requested = []
+
+    def request_bars(url: str, params: dict[str, str], **kwargs: object) -> MagicMock:
+        requested.append(params["start"])
+        bars = [
+            {"t": f"{day:%Y-%m-%d}T00:00:00Z", "o": price, "h": price, "l": price}
+            | {"c": price}
+            for day, price in prices[params["start"] :].items()
+        ]
+        response = MagicMock(ok=True)
+        response.json.return_value = {"bars": {"BTC/USD": bars}}
+        return response
+
+    def download(key: str) -> None:
+        Path(key).parent.mkdir(parents=True, exist_ok=True)
+        rows = [
+            f"{day:%Y-%m-%d}" + f",{price}" * 4
+            for day, price in prices.shift(-1).dropna()[-120:].items()
+            for _ in range(3)
+        ]
+        header = ",".join([C.TIME, C.OPEN, C.HIGH, C.LOW, C.CLOSE])
+        Path(key).write_text("\n".join([header, *rows]))
+
+    with (
+        patch("hyperdrive.FileOps.Store") as store,
+        patch("hyperdrive.DataSource.requests.get", side_effect=request_bars),
+    ):
+        store.return_value.download_file.side_effect = download
+        store.return_value.finder = C.PathFinder()
+        module.update_alpc_ohlc([], ["BTC/USD"], Counter())
+
+    saved = pd.read_csv(C.PathFinder().get_ohlc_path("X%3ABTCUSD", "alpaca"))
+    expected = prices[requested[0] :]
+    assert saved[C.TIME].tolist() == [f"{day:%Y-%m-%d}" for day in expected.index]
+    assert saved[C.CLOSE].tolist() == expected.tolist()
+
+
 def write_stored_ohlc(key: str) -> None:
     """Write a stored OHLC history in place of an S3 download."""
     path = Path(key)
