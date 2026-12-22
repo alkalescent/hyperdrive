@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import traceback
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -30,6 +31,7 @@ from hyperdrive.Staking import (
 )
 
 BEACON = "https://beacon.test"
+NODE_TOKEN = "node-access-token"
 PUBKEY = "0x" + "ab" * 48
 RECIPIENT = "0x75603aeb09ec1d9849ad31c7d660605999a46834"
 VALIDATOR = 690345
@@ -443,6 +445,50 @@ class TestBeaconNode:
         responses.get(f"{BEACON}/eth/v1/beacon/headers/4", json={"data": {}})
         with pytest.raises(RewardProviderError, match="Malformed proposer"):
             BeaconNode(BEACON).proposer_at(4)
+
+    @responses.activate
+    @pytest.mark.parametrize(
+        ("reply", "message"),
+        [
+            ({"status": 401}, "HTTP 401"),
+            ({"status": 200, "body": "<html>"}, "not JSON"),
+            (
+                {
+                    "body": requests.ConnectionError(
+                        f"Max retries exceeded with url: /{NODE_TOKEN}/eth/v1"
+                    )
+                },
+                "ConnectionError",
+            ),
+        ],
+    )
+    def test_errors_never_show_the_node_token(
+        self,
+        reply: dict[str, Any],
+        message: str,
+        window: RewardWindow,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Name the failure and the path without the URL that holds the token."""
+        slot = BeaconNode.boundary_slot(window.start)
+        path = f"/eth/v1/beacon/states/{slot}/validators/{VALIDATOR}"
+        responses.get(f"{BEACON}/{NODE_TOKEN}{path}", **reply)
+        node = BeaconNode(f"{BEACON}/{NODE_TOKEN}/")
+
+        with pytest.raises(RewardProviderError) as raised:
+            node.validator(slot, VALIDATOR)
+        shown = "".join(traceback.format_exception(raised.value))
+        assert NODE_TOKEN not in shown
+        assert message in str(raised.value)
+        assert path in str(raised.value)
+
+        provider = QuickNodeRewardProvider(
+            VALIDATOR, RECIPIENT, beacon=node, scan=FakeScan(), relays=FakeRelays()
+        )
+        with caplog.at_level(logging.WARNING):
+            assert provider.fetch([window]) == {}
+        assert NODE_TOKEN not in caplog.text
+        assert message in caplog.text
 
 
 class TestEtherscan:
