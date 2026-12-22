@@ -20,6 +20,25 @@ from . import Constants as C
 load_dotenv(find_dotenv("config.env"))
 
 
+class UnfilledOrderError(TimeoutError):
+    """Raised when a live order does not fill in full.
+
+    Attributes:
+        orders: Orders that did fill, in full or in part. The broker holds these
+            positions, so the caller has to record them.
+    """
+
+    def __init__(self, message: str, orders: list[dict[str, Any]]) -> None:
+        """Keep the orders that filled with the message.
+
+        Args:
+            message: What happened to the other orders, by ID.
+            orders: Orders that filled in full or in part.
+        """
+        super().__init__(message)
+        self.orders = orders
+
+
 class CEX:
     """Base class for centralized exchange clients.
 
@@ -85,10 +104,11 @@ class AlpacaEx(CEX):
 
         Waiting is bounded, and any order still open at the deadline is
         cancelled on either account, since a resting order reserves buying
-        power until it is withdrawn. The live account then fails the call, so
-        the broker never holds positions the caller did not record. The paper
-        account reports the cancellations and returns whatever filled, since
-        orders not filling outside market hours is expected there.
+        power until it is withdrawn. The live account then fails the call, and
+        the error carries the orders that did fill, so the broker never holds
+        positions the caller cannot record. The paper account reports the
+        cancellations and returns whatever filled, since orders not filling
+        outside market hours is expected there.
 
         Args:
             symbols: Symbols to trade.
@@ -96,45 +116,90 @@ class AlpacaEx(CEX):
             **kwargs: Additional arguments for the order function.
 
         Returns:
-            List of completed order responses.
+            Orders that filled in full. One that ended without any fill, such as
+            a rejected order, is left out.
 
         Raises:
-            TimeoutError: If a live order is still open at the deadline.
+            UnfilledOrderError: If a live order filled only in part, or was still
+                open at the deadline and did not fill before its cancellation.
         """
-        pending_orders: set[str] = set()
-        completed_orders: list[dict[str, Any]] = []
+        ended: list[dict[str, Any]] = []
+        pending: set[str] = set()
         for symbol in symbols:
             order = func(symbol, **kwargs)
             if order["status"] == "filled":
-                completed_orders.append(order)
+                ended.append(order)
             else:
-                pending_orders.add(order["id"])
+                # Logged at once, so the order can be found if the run stops here.
+                print(f"Order {order['id']} placed")
+                pending.add(order["id"])
 
         timeout = C.ORDER_FILL_TEST_TIMEOUT if self.paper else C.ORDER_FILL_TIMEOUT
-        deadline = monotonic() + timeout
-        while pending_orders and monotonic() < deadline:
-            for id in list(pending_orders):
-                order = self.get_order(id)
-                if order["status"] == "filled":
-                    completed_orders.append(order)
-                    pending_orders.discard(id)
-                elif order["status"] in C.DEAD_ORDER_STATES:
-                    # Finished at the broker and will never fill.
-                    print(f"Order {id} ended as {order['status']}")
-                    pending_orders.discard(id)
-            if pending_orders:
-                sleep(C.ORDER_POLL_DELAY)
+        ended += self.await_orders(pending, timeout)
 
-        if pending_orders:
-            unfilled = ", ".join(sorted(pending_orders))
-            for id in pending_orders:
+        late = set(pending)
+        for id in late:
+            try:
                 self.cancel_order(id)
-            if not self.paper:
-                raise TimeoutError(
-                    f"Cancelled orders unfilled after {timeout}s: {unfilled}"
-                )
-            print(f"Cancelled orders unfilled after {timeout}s: {unfilled}")
-        return completed_orders
+            except (RuntimeError, requests.RequestException) as error:
+                # Alpaca refuses once the order has filled, and the read below
+                # then finds the fill.
+                print(f"Order {id} was not cancelled: {error}")
+        ended += self.await_orders(pending, C.ORDER_CANCEL_TIMEOUT)
+
+        filled = [order for order in ended if order["status"] == "filled"]
+        partial = [
+            order
+            for order in ended
+            if order["status"] != "filled" and float(order.get("filled_qty") or 0) > 0
+        ]
+        problems = {
+            f"Cancelled orders unfilled after {timeout}s": late
+            - {order["id"] for order in filled},
+            "cancellation not confirmed": pending,
+            "filled in part": {order["id"] for order in partial},
+        }
+        message = "; ".join(
+            f"{problem}: {', '.join(sorted(ids))}"
+            for problem, ids in problems.items()
+            if ids
+        )
+        if message and not self.paper:
+            raise UnfilledOrderError(message, filled + partial)
+        if message:
+            print(message)
+        return filled
+
+    def await_orders(self, pending: set[str], timeout: float) -> list[dict[str, Any]]:
+        """Poll open orders until all of them ended or the time is up.
+
+        Args:
+            pending: IDs of the open orders. Each one that ends is removed.
+            timeout: Seconds to wait.
+
+        Returns:
+            Orders that ended, whether or not they filled.
+        """
+        ended: list[dict[str, Any]] = []
+        deadline = monotonic() + timeout
+        while pending and monotonic() < deadline:
+            for id in list(pending):
+                try:
+                    order = self.get_order(id)
+                except (RuntimeError, requests.RequestException) as error:
+                    # The order stands at the broker, so keep polling it.
+                    print(f"Order {id} could not be read: {error}")
+                    continue
+                if order["status"] in C.DEAD_ORDER_STATES:
+                    # Finished at the broker and will not fill any further.
+                    print(f"Order {id} ended as {order['status']}")
+                elif order["status"] != "filled":
+                    continue
+                ended.append(order)
+                pending.discard(id)
+            if pending:
+                sleep(C.ORDER_POLL_DELAY)
+        return ended
 
     def make_request(
         self,

@@ -172,6 +172,7 @@ SCRIPT_FAILURE_THRESHOLD = 0.95
 ALPACA_FREE_DELAY = 0.5
 ORDER_FILL_TIMEOUT = 300  # live, generous for a slow open
 ORDER_FILL_TEST_TIMEOUT = 60  # paper, CI reports fast
+ORDER_CANCEL_TIMEOUT = 30  # for the broker to settle a cancellation
 ORDER_POLL_DELAY = 1
 # Alpaca states that are finished and can never fill. done_for_day is excluded
 # on purpose: the order can still be live, so it must reach the deadline where

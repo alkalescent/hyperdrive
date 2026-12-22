@@ -14,6 +14,7 @@ import pytest
 import responses
 
 from hyperdrive import Constants as C
+from hyperdrive.Exchange import UnfilledOrderError
 
 # ============================================================
 # Sample Response Data
@@ -692,6 +693,7 @@ class TestAlpacaExEdgeCases:
     ) -> None:
         """Test paper expiry cancels the stragglers without raising."""
         monkeypatch.setattr(C, "ORDER_FILL_TEST_TIMEOUT", 0.2)
+        monkeypatch.setattr(C, "ORDER_CANCEL_TIMEOUT", 0.2)
         monkeypatch.setattr(C, "ORDER_POLL_DELAY", 0.05)
         base = "https://paper-api.alpaca.markets/v2"
         mock_alpaca_api.add(
@@ -717,6 +719,7 @@ class TestAlpacaExEdgeCases:
         # The paper base URL is already mocked; only the branch matters here.
         monkeypatch.setattr(alpaca, "paper", False)
         monkeypatch.setattr(C, "ORDER_FILL_TIMEOUT", 0.2)
+        monkeypatch.setattr(C, "ORDER_CANCEL_TIMEOUT", 0.2)
         monkeypatch.setattr(C, "ORDER_POLL_DELAY", 0.05)
         base = "https://paper-api.alpaca.markets/v2"
         mock_alpaca_api.add(
@@ -911,6 +914,163 @@ class TestAlpacaFillOrders:
         orders = alpaca.fill_orders(["AAPL", "GOOG"], mock_order_func, side="buy")
         assert len(orders) == 2
         assert call_count["AAPL"] >= 1  # get_order was called to check pending
+
+
+class FakeAccount:
+    """Orders whose state changes when a cancellation is requested.
+
+    Attributes:
+        orders: Each order's fields as the broker reports them now.
+        after_cancel: Fields an order takes on once its cancellation is asked for.
+        refused: Orders whose cancellation the broker refuses.
+        failed_reads: How many reads of an order fail before one succeeds.
+        cancelled: Orders whose cancellation was requested, in sequence.
+    """
+
+    def __init__(
+        self,
+        orders: dict[str, dict[str, str]],
+        after_cancel: dict[str, dict[str, str]] | None = None,
+        refused: tuple[str, ...] = (),
+        failed_reads: dict[str, int] | None = None,
+    ) -> None:
+        """Take the orders by ID and how each reacts."""
+        self.orders = orders
+        self.after_cancel = after_cancel or {}
+        self.refused = refused
+        self.failed_reads = failed_reads or {}
+        self.cancelled: list[str] = []
+
+    def place(self, symbol: str) -> dict[str, str]:
+        """Accept an order, using the symbol as its ID."""
+        return {"id": symbol, "status": "accepted"}
+
+    def get_order(self, id: str) -> dict[str, str]:
+        """Report the order, unless a read is set to fail."""
+        if self.failed_reads.get(id, 0) > 0:
+            self.failed_reads[id] -= 1
+            raise RuntimeError("502 Bad Gateway")
+        return {"id": id, **self.orders[id]}
+
+    def cancel_order(self, id: str) -> None:
+        """Apply a cancellation, and answer as the broker does."""
+        self.cancelled.append(id)
+        self.orders[id] = self.after_cancel.get(id, self.orders[id])
+        if id in self.refused:
+            raise RuntimeError("order is not cancelable")
+
+
+class TestAlpacaUnfilledOrders:
+    """Tests for the fills that fill_orders reports when an order does not fill."""
+
+    @pytest.fixture(autouse=True)
+    def clock(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Move time only while the code sleeps, so no test waits."""
+        now = [0.0]
+
+        def pass_time(seconds: float) -> None:
+            now[0] += seconds
+
+        monkeypatch.setattr("hyperdrive.Exchange.monotonic", lambda: now[0])
+        monkeypatch.setattr("hyperdrive.Exchange.sleep", pass_time)
+
+    def fill(self, alpaca: Any, account: FakeAccount, paper: bool = False) -> Any:
+        """Place every order of the account and wait for the fills."""
+        alpaca.paper = paper
+        alpaca.get_order = account.get_order
+        alpaca.cancel_order = account.cancel_order
+        return alpaca.fill_orders(list(account.orders), account.place)
+
+    def test_live_timeout_carries_the_orders_that_filled(self, alpaca: Any) -> None:
+        """A filled order must reach the caller when another one times out."""
+        account = FakeAccount(
+            {"a": {"status": "filled"}, "b": {"status": "accepted"}},
+            after_cancel={"b": {"status": "canceled", "filled_qty": "0"}},
+        )
+
+        with pytest.raises(
+            UnfilledOrderError, match="unfilled after 300s: b$"
+        ) as error:
+            self.fill(alpaca, account)
+
+        assert [order["id"] for order in error.value.orders] == ["a"]
+        assert account.cancelled == ["b"]
+
+    def test_refused_cancellation_does_not_stop_the_others(self, alpaca: Any) -> None:
+        """An order that fills just before its cancellation is a fill."""
+        account = FakeAccount(
+            {"a": {"status": "new"}, "b": {"status": "new"}},
+            after_cancel={"a": {"status": "filled"}, "b": {"status": "canceled"}},
+            refused=("a",),
+        )
+
+        with pytest.raises(
+            UnfilledOrderError, match="unfilled after 300s: b$"
+        ) as error:
+            self.fill(alpaca, account)
+
+        assert [order["id"] for order in error.value.orders] == ["a"]
+        assert sorted(account.cancelled) == ["a", "b"]
+
+    @pytest.mark.parametrize("paper", [True, False])
+    def test_orders_that_all_fill_late_are_returned(
+        self, alpaca: Any, paper: bool
+    ) -> None:
+        """Nothing is missing when the last order fills before its cancellation."""
+        account = FakeAccount(
+            {"a": {"status": "new"}},
+            after_cancel={"a": {"status": "filled"}},
+            refused=("a",),
+        )
+
+        orders = self.fill(alpaca, account, paper)
+
+        assert [order["id"] for order in orders] == ["a"]
+
+    @pytest.mark.parametrize("when", ["after the cancellation", "on its own"])
+    def test_partial_fill_is_reported(
+        self, alpaca: Any, capsys: pytest.CaptureFixture[str], when: str
+    ) -> None:
+        """Shares from an order that ended early are held, but are no full fill."""
+        ended = {"status": "canceled", "filled_qty": "1.5"}
+
+        def account() -> FakeAccount:
+            if when == "on its own":
+                return FakeAccount({"a": ended})
+            return FakeAccount({"a": {"status": "new"}}, after_cancel={"a": ended})
+
+        with pytest.raises(UnfilledOrderError, match="filled in part: a$") as error:
+            self.fill(alpaca, account())
+        assert [order["filled_qty"] for order in error.value.orders] == ["1.5"]
+
+        assert self.fill(alpaca, account(), paper=True) == []
+        assert "filled in part: a" in capsys.readouterr().out
+
+    def test_failed_read_does_not_end_the_wait(self, alpaca: Any) -> None:
+        """An order stands at the broker whether or not a read succeeds."""
+        account = FakeAccount({"a": {"status": "filled"}}, failed_reads={"a": 3})
+
+        orders = self.fill(alpaca, account)
+
+        assert [order["id"] for order in orders] == ["a"]
+        assert account.cancelled == []
+
+    def test_unconfirmed_cancellation_is_named(self, alpaca: Any) -> None:
+        """An order that may still fill must not read as cancelled."""
+        account = FakeAccount({"a": {"status": "pending_cancel"}})
+
+        with pytest.raises(UnfilledOrderError, match="not confirmed: a$") as error:
+            self.fill(alpaca, account)
+
+        assert error.value.orders == []
+
+    def test_order_that_ended_without_a_fill_is_left_out(self, alpaca: Any) -> None:
+        """A rejected order changes nothing at the broker, so the rest returns."""
+        account = FakeAccount(
+            {"a": {"status": "filled"}, "b": {"status": "rejected"}},
+        )
+
+        assert [order["id"] for order in self.fill(alpaca, account)] == ["a"]
 
 
 class TestAlpacaMissingCredentials:
