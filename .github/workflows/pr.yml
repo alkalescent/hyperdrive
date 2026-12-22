@@ -37,7 +37,8 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ github.head_ref }}
-        token: ${{ secrets.GITHUB_TOKEN }}
+        # No write token on disk while the dependencies run
+        persist-credentials: false
     
     - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -56,12 +57,15 @@ jobs:
       run: make qr
     
     - name: Commit if changed
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         git config user.name "github-actions[bot]"
         git config user.email "github-actions[bot]@users.noreply.github.com"
         git add assets/
         if ! git diff --cached --quiet; then
           git commit -m "Update QR codes"
+          gh auth setup-git
           git push
         fi
 
