@@ -6,7 +6,7 @@ name: Splits
 on:
   schedule:
     - cron: "30 13 1 * *"
-    # 9:30am EST
+    # 9:30am EDT, 8:30am EST
   workflow_dispatch:
 
 permissions:

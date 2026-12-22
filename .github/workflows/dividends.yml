@@ -6,7 +6,7 @@ name: Dividends
 on:
   schedule:
     - cron: "0 12 1 * *"
-    # 8am EST
+    # 8am EDT, 7am EST
   workflow_dispatch:
 
 permissions:

@@ -6,7 +6,7 @@ name: Indicators
 on:
   schedule:
     - cron: "0 9 * * *"
-    # 5am EST
+    # 5am EDT, 4am EST
   workflow_dispatch:
 
 permissions:
