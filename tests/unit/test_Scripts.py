@@ -115,12 +115,13 @@ def test_ohlc_worker_uses_timeframe_override(
     [
         ("2026-06-22", "2026-06-18"),  # a Monday, after a holiday on Friday
         ("2026-09-08", "2026-09-04"),  # a Tuesday, after a holiday on Monday
+        ("2012-10-31", "2012-10-26"),  # a Wednesday, after a storm closed two days
     ],
 )
 def test_ohlc_window_reaches_past_a_long_weekend(
     run_date: str, last_trading_day: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Ask for a trading day on the first run after three days without one."""
+    """Ask for a trading day on the first run after three or four without one."""
     module = load_script("scripts.update_ohlc")
     monkeypatch.delenv("OHLC_TIMEFRAME", raising=False)
     monkeypatch.setattr(module.C, "CI", False)

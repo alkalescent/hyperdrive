@@ -1006,6 +1006,13 @@ class TestMarketDataSave:
         with patch.object(market_data, f"get_{kind}", return_value=pd.DataFrame()):
             assert getattr(market_data, f"save_{kind}")(symbol="AAPL") is None
 
+        # A failed request is not an empty window. It counts as a failure.
+        with (
+            patch.object(market_data, f"get_{kind}", side_effect=ConnectionError),
+            pytest.raises(ConnectionError),
+        ):
+            getattr(market_data, f"save_{kind}")(symbol="AAPL")
+
         mock_file_ops["writer"].update_csv.assert_not_called()
 
     def test_get_s2f_ratio(
