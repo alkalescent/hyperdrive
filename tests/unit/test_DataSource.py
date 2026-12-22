@@ -1,7 +1,8 @@
 """Unit tests for DataSource module with mocked APIs.
 
 This test file mocks all external API calls to Polygon, Alpaca,
-LaborStats, and the Bitcoin network for fast, deterministic, offline testing.
+LaborStats, Bitview, and the Bitcoin network for fast, deterministic, offline
+testing.
 """
 
 from collections.abc import Generator
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pandas as pd
 import pytest
 import responses
@@ -28,6 +30,15 @@ SAMPLE_SYMBOLS = pd.DataFrame(
         C.NAME: ["Apple", "Amazon", "Alphabet", "Meta", "Netflix"],
     }
 )
+
+# Bitview's reply at 09:00 UTC on 2026-12-22, a day that is still going on.
+BITVIEW_NOW = datetime(2026, 12, 22, 9, tzinfo=UTC).timestamp()
+SAMPLE_BITVIEW_SOPR = """date,sopr_24h
+2009-01-03,
+2026-12-20,1.0240377
+2026-12-21,0.93882245
+2026-12-22,0.94315594
+"""
 
 # Timestamps in milliseconds for Polygon API mock
 SAMPLE_OHLC_TIMESTAMPS = [
@@ -383,6 +394,22 @@ def bitcoin(mock_file_ops: dict[str, MagicMock]) -> Any:
     source.client = MagicMock()
     source.client.get_days.side_effect = SAMPLE_BITCOIN_DAYS.copy
     return source
+
+
+@pytest.fixture
+def bitview(mock_file_ops: dict[str, MagicMock]) -> Generator[Any, None, None]:
+    """Create Bitview instance with nothing stored and the clock stopped."""
+    from hyperdrive.DataSource import Bitview
+
+    source = Bitview()
+    source.reader = mock_file_ops["reader"]
+    source.reader.load_csv.side_effect = lambda path: pd.DataFrame()
+    source.writer = mock_file_ops["writer"]
+    with (
+        patch("hyperdrive.DataSource.time", return_value=BITVIEW_NOW),
+        patch("hyperdrive.DataSource.sleep"),
+    ):
+        yield source
 
 
 # These two belong to the Glassnode client that DataSource.py comments out.
@@ -1029,18 +1056,18 @@ class TestMarketDataSave:
     #     )
     #     result = market_data.standardize_diff_ribbon(raw)
     #     assert C.TIME in result.columns
-    #
-    # def test_standardize_sopr(self, market_data: Any) -> None:
-    #     """Test SOPR standardization."""
-    #     raw = pd.DataFrame(
-    #         {
-    #             "t": pd.date_range("2020-01-01", periods=3, freq="D"),
-    #             "v": [1.0, 1.1, 0.9],
-    #         }
-    #     )
-    #     result = market_data.standardize_sopr(raw)
-    #     assert C.TIME in result.columns
-    #     assert C.SOPR in result.columns
+
+    def test_standardize_sopr(self, market_data: Any) -> None:
+        """Test SOPR standardization."""
+        raw = pd.DataFrame(
+            {
+                "date": pd.date_range("2020-01-01", periods=3, freq="D"),
+                "sopr_24h": [1.0, 1.1, 0.9],
+            }
+        )
+        result = market_data.standardize_sopr(raw)
+        assert C.TIME in result.columns
+        assert C.SOPR in result.columns
 
     def test_get_saved_ndx(
         self, market_data: Any, mock_file_ops: dict[str, MagicMock]
@@ -1063,7 +1090,7 @@ class TestBitcoinData:
         assert source.client.chain is None
 
     def test_get_s2f_ratio(self, bitcoin: Any) -> None:
-        """Divide the supply by the coins of the last 365 days."""
+        """Raise the stock over the flow of 365 days to the model's power."""
         df = bitcoin.get_s2f_ratio()
         assert list(df.columns) == [C.TIME, C.HALVING, C.RATIO]
         # The first day has no year behind it before the 366th.
@@ -1071,17 +1098,27 @@ class TestBitcoinData:
         assert df[C.TIME].iloc[0] == SAMPLE_BITCOIN_DAYS[C.TIME].iloc[365]
 
         # 100 days before the halving, every block of the year paid 6.25.
-        before = df.iloc[-201]
-        assert before[C.HALVING] == 100
-        supply = 19_687_500 - 100 * 144 * 6.25
-        assert before[C.RATIO] == pytest.approx(supply / (365 * 144 * 6.25))
+        stock = 19_687_500 - 100 * 144 * 6.25 - 1_000_000
+        price = np.exp(-1.84) * (stock / (365 * 144 * 6.25)) ** 3.36
+        assert df[C.RATIO].iloc[-201] == pytest.approx(price)
 
         # 100 days after it, 100 days of the year paid half of that.
-        after = df.iloc[-1]
-        assert after[C.HALVING] == 1359
-        supply = 19_687_500 + 100 * 144 * 3.125
+        stock = 19_687_500 + 100 * 144 * 3.125 - 1_000_000
         flow = 265 * 144 * 6.25 + 100 * 144 * 3.125
-        assert after[C.RATIO] == pytest.approx(supply / flow)
+        price = np.exp(-1.84) * (stock / flow) ** 3.36
+        assert df[C.RATIO].iloc[-1] == pytest.approx(price)
+
+    def test_get_halving(self, bitcoin: Any) -> None:
+        """Count the days from the end of each day to the next halving's day."""
+        df = bitcoin.get_s2f_ratio()
+        waits = df.set_index(C.TIME)[C.HALVING]
+        assert waits["2024-01-11"] == 99
+        assert waits["2024-04-18"] == 1
+        assert waits["2024-04-19"] == 0
+        # The 195,600 blocks after the last day take 1,358.3 days at 144 a day.
+        assert waits["2024-07-29"] == 1358
+        assert waits["2024-04-20"] == 1458
+        assert (waits["2024-04-20":].diff().dropna() == -1).all()
 
     def test_get_diff_ribbon(self, bitcoin: Any) -> None:
         """Average the difficulty of the days up to each one."""
@@ -1091,8 +1128,9 @@ class TestBitcoinData:
         assert len(df) == len(SAMPLE_BITCOIN_DAYS) - 199
         assert df[C.TIME].iloc[0] == SAMPLE_BITCOIN_DAYS[C.TIME].iloc[199]
 
-        # The difficulty doubles for the last ten days.
-        difficulty = 2.0**40
+        # The difficulty doubles for the last ten days. A block takes 2 ** 32
+        # hashes for each unit of it.
+        difficulty = 2.0**40 * 2**32
         last = df.iloc[-1]
         assert last["MA9"] == 2 * difficulty
         assert last["MA14"] == pytest.approx(difficulty * (4 + 10 * 2) / 14)
@@ -1120,7 +1158,7 @@ class TestBitcoinData:
 
     def test_earlier_name(self) -> None:
         """Answer the scripts that ask for Glassnode, without a login."""
-        from hyperdrive.DataSource import BitcoinData, Glassnode
+        from hyperdrive.DataSource import BitcoinData, Bitview, Glassnode
 
         with patch("hyperdrive.Bitcoin.socket.create_connection") as connect:
             glass = Glassnode(use_cookies=True)
@@ -1128,8 +1166,87 @@ class TestBitcoinData:
         assert isinstance(glass, BitcoinData)
         assert type(glass).get_s2f_ratio is BitcoinData.get_s2f_ratio
         assert type(glass).get_diff_ribbon is BitcoinData.get_diff_ribbon
-        with pytest.raises(NotImplementedError, match="SOPR needs the price"):
-            glass.get_sopr(timeframe="1m")
+        with patch.object(Bitview, "get_sopr", return_value=SAMPLE_SOPR) as get_sopr:
+            assert glass.get_sopr(timeframe="1m", retries=1) is SAMPLE_SOPR
+        get_sopr.assert_called_once_with(timeframe="1m", retries=1)
+
+
+class TestBitview:
+    """Unit tests for Bitview class."""
+
+    url = "https://bitview.space/api/series/bulk"
+
+    @responses.activate
+    def test_get_sopr(self, bitview: Any) -> None:
+        """Keep the finished days that have a value."""
+        query = {"series": "date,sopr_24h", "index": "day1", "format": "csv"}
+        match = [responses.matchers.query_param_matcher(query)]
+        responses.get(self.url, SAMPLE_BITVIEW_SOPR, match=match)
+        df = bitview.get_sopr(timeframe="1m")
+        assert df.set_index(C.TIME)[C.SOPR].to_dict() == {
+            pd.Timestamp("2026-12-20"): 1.0240377,
+            pd.Timestamp("2026-12-21"): 0.93882245,
+        }
+        assert bitview.reader.data_in_timeframe.call_args.args[1:] == (C.TIME, "1m")
+
+    def test_get_sopr_uses_request_timeout(self, bitview: Any) -> None:
+        """Bound the request so a stalled connection cannot hang the job."""
+        with patch("hyperdrive.DataSource.requests.get") as get:
+            get.return_value = MagicMock(ok=True, text=SAMPLE_BITVIEW_SOPR)
+            bitview.get_sopr()
+        assert get.call_args.kwargs["timeout"] == C.API_TIMEOUT
+
+    @responses.activate
+    @pytest.mark.parametrize(("hour", "is_behind"), [(5, False), (6, True), (22, True)])
+    def test_behind(self, bitview: Any, hour: int, is_behind: bool) -> None:
+        """Refuse a server that has seen no block of a day well under way."""
+        until_yesterday = SAMPLE_BITVIEW_SOPR.replace("2026-12-22,0.94315594\n", "")
+        responses.get(self.url, until_yesterday)
+        now = datetime(2026, 12, 22, hour, 30, tzinfo=UTC).timestamp()
+        with patch("hyperdrive.DataSource.time", return_value=now):
+            if is_behind:
+                with pytest.raises(Exception, match="ends on 2026-12-21"):
+                    bitview.get_sopr()
+            else:
+                last = bitview.get_sopr()[C.TIME].iloc[-1]
+                assert last == pd.Timestamp("2026-12-21")
+
+    @responses.activate
+    def test_retry(self, bitview: Any) -> None:
+        """Ask again after a failure."""
+        responses.get(self.url, status=503)
+        responses.get(self.url, SAMPLE_BITVIEW_SOPR)
+        assert len(bitview.get_sopr()) == 2
+
+    @responses.activate
+    def test_stored_rows_stand_in(
+        self, bitview: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Use the rows of an earlier run today when the site is down."""
+        responses.get(self.url, status=503)
+        stored = pd.DataFrame(
+            {C.TIME: ["2026-12-20", "2026-12-21"], C.SOPR: [1.02, 0.94]}
+        )
+        bitview.reader.load_csv.side_effect = lambda path: stored.copy()
+        df = bitview.get_sopr(timeframe="1m", retries=1)
+        pd.testing.assert_frame_equal(df, stored)
+        assert bitview.reader.data_in_timeframe.call_args.args[1:] == (C.TIME, "1m")
+        assert "503" in caplog.text
+
+    @responses.activate
+    @pytest.mark.parametrize(
+        "stored",
+        [
+            pd.DataFrame(),
+            pd.DataFrame({C.TIME: ["2026-12-19", "2026-12-20"], C.SOPR: [1.0, 1.02]}),
+        ],
+    )
+    def test_no_old_rows(self, bitview: Any, stored: pd.DataFrame) -> None:
+        """Fail rather than pass rows from before yesterday off as current."""
+        responses.get(self.url, status=503)
+        bitview.reader.load_csv.side_effect = lambda path: stored.copy()
+        with pytest.raises(Exception, match="Invalid response from Bitview"):
+            bitview.get_sopr(retries=1)
 
 
 # These belong to the Glassnode client that DataSource.py comments out.
@@ -1763,38 +1880,37 @@ class TestAlpacaDataCryptoOHLC:
         assert fetch_symbols == ["AAPL"]
 
 
-# This belongs to the Glassnode client that DataSource.py comments out.
-# class TestStandardizeSoprPath:
-#     """Tests to verify standardize_sopr uses correct file path."""
-#
-#     def test_standardize_sopr_uses_sopr_path(self, market_data: Any) -> None:
-#         """Test that standardize_sopr uses get_sopr_path, not get_diff_ribbon_path."""
-#         sopr_path_calls: list[bool] = []
-#         diff_ribbon_path_calls: list[bool] = []
-#
-#         original_sopr = market_data.finder.get_sopr_path
-#         original_ribbon = market_data.finder.get_diff_ribbon_path
-#
-#         def tracking_sopr_path() -> str:
-#             sopr_path_calls.append(True)
-#             return original_sopr()
-#
-#         def tracking_ribbon_path() -> str:
-#             diff_ribbon_path_calls.append(True)
-#             return original_ribbon()
-#
-#         market_data.finder.get_sopr_path = tracking_sopr_path
-#         market_data.finder.get_diff_ribbon_path = tracking_ribbon_path
-#
-#         raw = pd.DataFrame(
-#             {
-#                 "t": pd.date_range("2020-01-01", periods=3, freq="D"),
-#                 "v": [1.0, 1.1, 0.9],
-#             }
-#         )
-#         market_data.standardize_sopr(raw)
-#
-#         assert len(sopr_path_calls) > 0, "standardize_sopr should call get_sopr_path"
-#         assert len(diff_ribbon_path_calls) == 0, (
-#             "standardize_sopr should NOT call get_diff_ribbon_path"
-#         )
+class TestStandardizeSoprPath:
+    """Tests to verify standardize_sopr uses correct file path."""
+
+    def test_standardize_sopr_uses_sopr_path(self, market_data: Any) -> None:
+        """Test that standardize_sopr uses get_sopr_path, not get_diff_ribbon_path."""
+        sopr_path_calls: list[bool] = []
+        diff_ribbon_path_calls: list[bool] = []
+
+        original_sopr = market_data.finder.get_sopr_path
+        original_ribbon = market_data.finder.get_diff_ribbon_path
+
+        def tracking_sopr_path() -> str:
+            sopr_path_calls.append(True)
+            return original_sopr()
+
+        def tracking_ribbon_path() -> str:
+            diff_ribbon_path_calls.append(True)
+            return original_ribbon()
+
+        market_data.finder.get_sopr_path = tracking_sopr_path
+        market_data.finder.get_diff_ribbon_path = tracking_ribbon_path
+
+        raw = pd.DataFrame(
+            {
+                "date": pd.date_range("2020-01-01", periods=3, freq="D"),
+                "sopr_24h": [1.0, 1.1, 0.9],
+            }
+        )
+        market_data.standardize_sopr(raw)
+
+        assert len(sopr_path_calls) > 0, "standardize_sopr should call get_sopr_path"
+        assert len(diff_ribbon_path_calls) == 0, (
+            "standardize_sopr should NOT call get_diff_ribbon_path"
+        )

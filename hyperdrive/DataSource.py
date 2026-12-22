@@ -2,7 +2,7 @@
 
 This module contains classes for retrieving financial data including stock prices,
 dividends, splits, and crypto indicators from providers like Polygon, Alpaca,
-BLS, and the Bitcoin network.
+BLS, Bitview, and the Bitcoin network.
 """
 
 # import json
@@ -31,7 +31,10 @@ from polygon import RESTClient
 from . import Constants as C
 from .Bitcoin import (
     BLOCKS_PER_DAY,
+    DAY,
     HALVING_BLOCKS,
+    HASHES_PER_DIFFICULTY,
+    MAX_TIP_AGE,
     HeaderClient,
     get_difficulty,
     get_supply,
@@ -50,6 +53,11 @@ NASDAQ_NDX_API_URL = "https://api.nasdaq.com/api/quote/list-type/nasdaq100"
 NDX_MIN_SECURITIES = 100
 NDX_MAX_SECURITIES = 110
 NDX_MAX_API_AGE_DAYS = 7
+# The stock-to-flow price model: exp(-1.84) * (stock / flow) ** 3.36, where the
+# stock leaves out a million lost coins and the flow is the last 365 days' issue.
+S2F_LOST_COINS = 1_000_000
+S2F_INTERCEPT = -1.84
+S2F_EXPONENT = 3.36
 
 
 class MarketData:
@@ -597,26 +605,25 @@ class MarketData:
             return filename
         return None
 
-    # Field names of the vendor client commented out at the end of this file.
-    # def standardize_sopr(self, df: pd.DataFrame) -> pd.DataFrame:
-    #     """Standardize SOPR (Spent Output Profit Ratio) data.
-    #
-    #     Args:
-    #         df: Raw SOPR DataFrame.
-    #
-    #     Returns:
-    #         Standardized DataFrame with [TIME, SOPR] columns.
-    #     """
-    #     full_mapping = dict(
-    #         zip(
-    #             ["t", "v"],
-    #             [C.TIME, C.SOPR],
-    #             strict=True,
-    #         )
-    #     )
-    #     filename = self.finder.get_sopr_path()
-    #     df = self.standardize(df, full_mapping, filename, [C.TIME, C.SOPR], 1)
-    #     return df[self.get_indexer({C.TIME, C.SOPR}, df.columns)]
+    def standardize_sopr(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Standardize SOPR (Spent Output Profit Ratio) data.
+
+        Args:
+            df: Raw SOPR DataFrame.
+
+        Returns:
+            Standardized DataFrame with [TIME, SOPR] columns.
+        """
+        full_mapping = dict(
+            zip(
+                ["date", "sopr_24h"],
+                [C.TIME, C.SOPR],
+                strict=True,
+            )
+        )
+        filename = self.finder.get_sopr_path()
+        df = self.standardize(df, full_mapping, filename, [C.TIME, C.SOPR], 1)
+        return df[self.get_indexer({C.TIME, C.SOPR}, df.columns)]
 
     def get_sopr(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
         """Get cached SOPR data.
@@ -1370,14 +1377,16 @@ class BitcoinData(MarketData):
         self.provider = "bitcoin"
 
     def get_s2f_ratio(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
-        """Compute the stock-to-flow ratio and the wait for the next halving.
+        """Compute the stock-to-flow model price and the wait for the next halving.
 
         Args:
             timeframe: Time range for data (default: "max").
             **kwargs: Additional arguments.
 
         Returns:
-            DataFrame with S2F ratio history, one row per finished UTC day.
+            DataFrame with S2F ratio history, one row per finished UTC day. RATIO
+            holds the model's price in dollars, and HALVING the days from the end
+            of the row's day to the day of the halving.
 
         Raises:
             HeaderError: If no source has current block headers.
@@ -1385,10 +1394,20 @@ class BitcoinData(MarketData):
 
         def _get_s2f_ratio(timeframe: str) -> pd.DataFrame:
             df = self.client.get_days()
-            supply = get_supply(df[C.BLOCKS])
-            df[C.RATIO] = supply / supply.diff(365)
-            blocks_left = HALVING_BLOCKS - df[C.BLOCKS] % HALVING_BLOCKS
-            df[C.HALVING] = np.ceil(blocks_left / BLOCKS_PER_DAY)
+            days, blocks = df[C.TIME], df[C.BLOCKS]
+
+            supply = get_supply(blocks)
+            stock_to_flow = (supply - S2F_LOST_COINS) / supply.diff(365)
+            df[C.RATIO] = np.exp(S2F_INTERCEPT) * stock_to_flow**S2F_EXPONENT
+
+            # The next halving's day is an estimate, at the pace the difficulty
+            # rule aims for. The days of the earlier ones are known.
+            blocks_left = HALVING_BLOCKS - blocks.iloc[-1] % HALVING_BLOCKS
+            days_left = pd.Timedelta(days=np.ceil(blocks_left / BLOCKS_PER_DAY))
+            halvings = days.where((blocks // HALVING_BLOCKS).diff() > 0)
+            next_halving = halvings.shift(-1).bfill().fillna(days.iloc[-1] + days_left)
+            df[C.HALVING] = (next_halving - days).dt.days - 1
+
             df = df[[C.TIME, C.HALVING, C.RATIO]].dropna()
             return self.reader.data_in_timeframe(df, C.TIME, timeframe)
 
@@ -1402,7 +1421,8 @@ class BitcoinData(MarketData):
             **kwargs: Additional arguments.
 
         Returns:
-            DataFrame with difficulty moving averages, one row per finished UTC day.
+            DataFrame with difficulty moving averages, one row per finished UTC day,
+            in the hashes a block takes on average.
 
         Raises:
             HeaderError: If no source has current block headers.
@@ -1410,7 +1430,7 @@ class BitcoinData(MarketData):
 
         def _get_diff_ribbon(timeframe: str) -> pd.DataFrame:
             df = self.client.get_days()
-            difficulty = df[C.BITS].map(get_difficulty)
+            difficulty = df[C.BITS].map(get_difficulty) * HASHES_PER_DIFFICULTY
             for column in C.MAs:
                 window = int(column.removeprefix("MA"))
                 df[column] = self.calculator.roll(difficulty, window)
@@ -1420,38 +1440,99 @@ class BitcoinData(MarketData):
         return self.try_again(func=_get_diff_ribbon, timeframe=timeframe, **kwargs)
 
 
-class Glassnode(BitcoinData):
-    """Earlier name of BitcoinData, kept for the scripts that import it."""
+class Bitview(MarketData):
+    """Market data provider for Bitview, a free server of on-chain metrics.
 
-    def __init__(self, use_cookies: bool = False) -> None:
-        """Initialize the provider, which has nothing to log in to.
+    It needs no account or key. Its data is under CC BY 4.0, which allows
+    commercial use and asks for credit where the data is published again:
+    https://bitview.space/terms/
+    """
 
-        Args:
-            use_cookies: Accepted from older callers and ignored.
-        """
+    def __init__(self) -> None:
+        """Initialize the Bitview data provider."""
         super().__init__()
+        self.base = "https://bitview.space/api"
+        self.provider = "bitview"
 
     def get_sopr(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
-        """Refuse to answer, because block headers do not hold SOPR.
+        """Get the daily Spent Output Profit Ratio.
+
+        The site promises no uptime, so when it is down the stored rows stand in,
+        as long as an earlier run today brought them up to yesterday.
 
         Args:
             timeframe: Time range for data (default: "max").
             **kwargs: Additional arguments.
 
+        Returns:
+            DataFrame with SOPR history, one row per finished UTC day.
+
         Raises:
-            NotImplementedError: Always. The stored rows stopped with the vendor's
-                login, and returning them would pass old data off as new.
+            Exception: If neither Bitview nor the stored file covers yesterday.
         """
-        raise NotImplementedError(
-            "SOPR needs the price each spent coin last moved at, which block"
-            " headers do not hold, and no other source is connected."
-        )
+        today = pd.Timestamp(time() // DAY * DAY, unit="s")
+
+        def _get_sopr(timeframe: str) -> pd.DataFrame:
+            response = requests.get(
+                f"{self.base}/series/bulk",
+                params={"series": "date,sopr_24h", "index": "day1", "format": "csv"},
+                timeout=C.API_TIMEOUT,
+            )
+            if not response.ok:
+                raise Exception(
+                    "Invalid response from Bitview for SOPR",
+                    response.status_code,
+                    response.text[:200],
+                )
+
+            df = pd.read_csv(StringIO(response.text), parse_dates=["date"])
+            newest = df["date"].max()
+            if newest < pd.Timestamp((time() - MAX_TIP_AGE) // DAY * DAY, unit="s"):
+                raise Exception(f"Bitview is behind. It ends on {newest.date()}.")
+            # The value of a day in progress still moves.
+            df = self.standardize_sopr(df[df["date"] < today].dropna())
+            return self.reader.data_in_timeframe(df, C.TIME, timeframe)
+
+        try:
+            return self.try_again(func=_get_sopr, timeframe=timeframe, **kwargs)
+        except Exception as e:
+            stored = self.reader.load_csv(self.finder.get_sopr_path())
+            yesterday = today - pd.Timedelta(days=1)
+            if stored.empty or pd.to_datetime(stored[C.TIME]).max() < yesterday:
+                raise
+            LOGGER.warning("Bitview did not answer, so the stored SOPR stands: %s", e)
+            return self.reader.data_in_timeframe(stored, C.TIME, timeframe)
+
+
+class Glassnode(BitcoinData):
+    """Earlier name of the indicators' source, kept for the scripts that import it."""
+
+    def __init__(self, use_cookies: bool = False) -> None:
+        """Initialize the providers, which have nothing to log in to.
+
+        Args:
+            use_cookies: Accepted from older callers and ignored.
+        """
+        super().__init__()
+        self.bitview = Bitview()
+
+    def get_sopr(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
+        """Get the daily Spent Output Profit Ratio from Bitview.
+
+        Args:
+            timeframe: Time range for data (default: "max").
+            **kwargs: Additional arguments.
+
+        Returns:
+            DataFrame with SOPR history, one row per finished UTC day.
+        """
+        return self.bitview.get_sopr(timeframe=timeframe, **kwargs)
 
 
 # The Glassnode client below stopped working on 2026-08-24, when its browser
 # login did. BitcoinData computes the same S2F ratio and difficulty ribbon from
-# block headers. Nothing replaces SOPR yet. To bring the client back, uncomment
-# it with its imports at the top, the standardize methods in MarketData, and its
+# block headers, and Bitview serves SOPR. To bring the client back, uncomment it
+# with its imports at the top, the standardize methods in MarketData, and its
 # tests, and drop the class of the same name above.
 #
 # class Glassnode(MarketData):

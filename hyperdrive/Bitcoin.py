@@ -47,6 +47,7 @@ RETARGET_BLOCKS = 2016
 RETARGET_SECONDS = 14 * DAY
 BLOCKS_PER_DAY = RETARGET_BLOCKS // 14  # the pace the difficulty rule aims for
 EASIEST_TARGET = 0xFFFF << 208  # difficulty 1
+HASHES_PER_DIFFICULTY = 2**32  # tries a block takes on average at difficulty 1
 FIRST_SUBSIDY = 50  # coins per block before the first halving
 
 # Peer-to-peer protocol
