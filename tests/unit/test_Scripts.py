@@ -88,6 +88,26 @@ def test_recent_main_uses_spawn(module_name: str) -> None:
     assert process_symbols == expected
 
 
+@pytest.mark.parametrize("module_name", [case[0] for case in RECENT_SCRIPTS])
+@pytest.mark.parametrize(("updated", "exit_code"), [(95, 0), (94, 1)])
+def test_recent_main_fails_when_symbols_are_missed(
+    module_name: str, updated: int, exit_code: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fail a run that updates less than 95% of its symbols."""
+    module = load_script(module_name)
+    monkeypatch.setattr(module, "POLY_CRYPTO_SYMBOLS", [], raising=False)
+    market = MagicMock()
+    market.get_symbols.return_value = [f"S{index}" for index in range(100)]
+    context = MagicMock()
+    context.Value.return_value.value = updated
+
+    with (
+        patch.object(module, "MarketData", return_value=market),
+        patch.object(module, "get_context", return_value=context),
+    ):
+        assert module.main() == exit_code
+
+
 @pytest.mark.parametrize("module_name", [case[0] for case in HISTORICAL_SCRIPTS])
 def test_historical_main_uses_spawn_and_slice(module_name: str) -> None:
     """Preserve the historical scripts' second-half symbol scope."""

@@ -954,14 +954,6 @@ class TestMarketDataSave:
     @pytest.mark.parametrize(
         ("save_name", "get_name", "path_name", "column", "kwargs"),
         [
-            (
-                "save_dividends",
-                "get_dividends",
-                "get_dividends_path",
-                C.EX,
-                {"symbol": "AAPL"},
-            ),
-            ("save_splits", "get_splits", "get_splits_path", C.EX, {"symbol": "AAPL"}),
             ("save_ohlc", "get_ohlc", "get_ohlc_path", C.TIME, {"symbol": "AAPL"}),
             (
                 "save_unemployment_rate",
@@ -1005,6 +997,31 @@ class TestMarketDataSave:
 
         mock_file_ops["store"].download_file.assert_called_once_with(str(stored_path))
         mock_file_ops["writer"].update_csv.assert_not_called()
+
+    @pytest.mark.parametrize("kind", ["dividends", "splits"])
+    def test_save_keeps_stored_rows_on_empty_fetch(
+        self,
+        market_data: Any,
+        mock_file_ops: dict[str, MagicMock],
+        tmp_path: Path,
+        kind: str,
+    ) -> None:
+        """Test a window without a dividend or a split is not a failure."""
+        stored_path = str(tmp_path / "stored.csv")
+        mock_file_ops["store"].download_file.side_effect = lambda key: Path(
+            key
+        ).write_text(f"{C.EX},value\n2025-11-20,1.0\n")
+        setattr(market_data.finder, f"get_{kind}_path", lambda *args: stored_path)
+        market_data.reader = FileReader()
+
+        with patch.object(market_data, f"get_{kind}", return_value=pd.DataFrame()):
+            getattr(market_data, f"save_{kind}")(symbol="AAPL")
+
+        [(path, saved)] = [
+            save.args for save in mock_file_ops["writer"].update_csv.call_args_list
+        ]
+        assert path == stored_path
+        assert saved.to_dict("list") == {C.EX: ["2025-11-20"], "value": [1.0]}
 
     def test_get_s2f_ratio(
         self, market_data: Any, mock_file_ops: dict[str, MagicMock]

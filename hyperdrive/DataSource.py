@@ -216,8 +216,9 @@ class MarketData:
         filename = self.finder.get_dividends_path(symbol, self.provider)
         if os.path.exists(filename):
             os.remove(filename)
+        # Most symbols pay no dividend in a short window. The stored rows stand.
         df = self.reader.update_df(
-            filename, self.get_dividends(**kwargs), C.EX, C.DATE_FMT, missing_ok=False
+            filename, self.get_dividends(**kwargs), C.EX, C.DATE_FMT
         )
         self.writer.update_csv(filename, df)
         if os.path.exists(filename):
@@ -274,8 +275,9 @@ class MarketData:
         filename = self.finder.get_splits_path(symbol, self.provider)
         if os.path.exists(filename):
             os.remove(filename)
+        # Most symbols do not split in a short window. The stored rows stand.
         df = self.reader.update_df(
-            filename, self.get_splits(**kwargs), C.EX, C.DATE_FMT, missing_ok=False
+            filename, self.get_splits(**kwargs), C.EX, C.DATE_FMT
         )
         self.writer.update_csv(filename, df)
         if os.path.exists(filename):

@@ -41,7 +41,7 @@ def main() -> int:
     process.start()
     process.join()
     if symbols:
-        return 0 if counter.value / len(symbols) >= 0.05 else 1
+        return 0 if counter.value / len(symbols) >= C.SCRIPT_FAILURE_THRESHOLD else 1
     return 1
 
 
