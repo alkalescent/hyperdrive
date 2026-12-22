@@ -44,9 +44,9 @@ if should_order:
         order = kr.order(base, quote, side, spend_ratio, test)
         if not test:
             order_id = order["txid"][0]
-            order = kr.get_order(order_id)
-            trades = kr.get_trades(order["trades"])
-            order = kr.standardize_order(order, trades)
+            # Logged at once, so the order can be found if a later step fails.
+            print(f"Order {order_id} placed", flush=True)
+            order = kr.await_order(order_id)
         order["exchange"] = C.KRAKEN
 
     order_df = pd.json_normalize(order)

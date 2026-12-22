@@ -225,6 +225,11 @@ BINANCE_FEE = 0.001
 KRAKEN_SYMBOLS = {"BTC": "XXBT", "USD": "ZUSD"}
 BINANCE_TEST_SPEND = 0.01
 KRAKEN_TEST_SPEND = 0.005
+# Kraken's lowest tier takes 15 calls and gives back one every three seconds, so
+# polling at this pace never uses them up.
+KRAKEN_POLL_DELAY = 3
+KRAKEN_ENDED_STATES = {"closed", "canceled", "expired"}
+KRAKEN_MAX_TRADE_IDS = 20  # in one QueryTrades request
 
 
 class PathFinder:

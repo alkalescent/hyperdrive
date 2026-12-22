@@ -280,6 +280,19 @@ def alpaca(mock_env_vars: None, mock_alpaca_api: responses.RequestsMock) -> Any:
     return AlpacaEx(paper=True)
 
 
+@pytest.fixture
+def fake_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Move time only while the code sleeps, so no test waits."""
+    now = [0.0]
+
+    def pass_time(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr("hyperdrive.Exchange.monotonic", lambda: now[0])
+    monkeypatch.setattr("hyperdrive.Exchange.sleep", pass_time)
+    return now
+
+
 # ============================================================
 # Test Classes
 # ============================================================
@@ -641,6 +654,84 @@ class TestKraken:
         ]
 
 
+class TestKrakenAwaitOrder:
+    """Tests for recording a Kraken order that has not closed when first read."""
+
+    # A market buy before it trades. Kraken adds closetm and trades later.
+    PLACED = {
+        "opentm": 1671356188.5,
+        "descr": {"ordertype": "market", "pair": "XBTUSD", "type": "buy"},
+        "order_id": "OD74VW-UPIQ7-A47XCN",
+        "price": "0.00000",
+        "status": "pending",
+        "vol": "5.41000",
+        "vol_exec": "0.00000000",
+    }
+
+    def test_waits_until_the_order_closes(
+        self, kraken: Any, fake_clock: list[float]
+    ) -> None:
+        """Poll past a pending order, a failed read, and an open order."""
+        kraken.get_order = MagicMock(
+            side_effect=[
+                self.PLACED,
+                Exception(["EService:Unavailable"]),
+                {**self.PLACED, "status": "open"},
+                SAMPLE_KRAKEN_ORDER,
+            ]
+        )
+
+        order = kraken.await_order("OD74VW-UPIQ7-A47XCN")
+
+        assert order["status"] == "CLOSED"
+        assert [fill["tradeId"] for fill in order["fills"]] == ["TZX2YO-WCZN5-6GIH3E"]
+        assert fake_clock == [3 * C.KRAKEN_POLL_DELAY]
+
+    @pytest.mark.parametrize(("status", "waited"), [("open", 300), ("canceled", 0)])
+    def test_records_an_order_that_did_not_trade(
+        self, kraken: Any, fake_clock: list[float], status: str, waited: float
+    ) -> None:
+        """Return an order without closetm, trades, or a price to convert with."""
+        kraken.get_order = MagicMock(return_value={**self.PLACED, "status": status})
+
+        order = kraken.await_order("OD74VW-UPIQ7-A47XCN")
+
+        assert order["status"] == status.upper()
+        assert order["orderId"] == "OD74VW-UPIQ7-A47XCN"
+        assert order["transactTime"] == 1671356188500
+        assert order["origQty"] is None
+        assert order["executedQty"] == 0
+        assert order["fills"] == []
+        assert fake_clock == [waited]
+
+    def test_order_that_cannot_be_read_fails(
+        self, kraken: Any, fake_clock: list[float]
+    ) -> None:
+        """Without a single read there is nothing to record."""
+        kraken.get_order = MagicMock(side_effect=Exception(["EOrder:Unknown order"]))
+
+        with pytest.raises(TimeoutError, match="OD74VW-UPIQ7-A47XCN"):
+            kraken.await_order("OD74VW-UPIQ7-A47XCN")
+
+        assert fake_clock == [C.ORDER_FILL_TIMEOUT]
+
+    def test_get_trades_asks_for_at_most_twenty(self, kraken: Any) -> None:
+        """Kraken answers for at most 20 trade IDs in one request."""
+        ids = [f"T{number}" for number in range(45)]
+        asked: list[list[str]] = []
+
+        def query(url: str, data: dict[str, Any]) -> dict[str, dict[str, str]]:
+            asked.append(data["txid"].split(","))
+            return {id: {"vol": "1"} for id in asked[-1]}
+
+        kraken.make_auth_req = query
+
+        assert [trade["trade_id"] for trade in kraken.get_trades(ids)] == ids
+        assert [len(batch) for batch in asked] == [20, 20, 5]
+        assert kraken.get_trades([]) == []
+        assert len(asked) == 3
+
+
 class TestAlpacaExEdgeCases:
     """Edge case tests for AlpacaEx class."""
 
@@ -960,19 +1051,9 @@ class FakeAccount:
             raise RuntimeError("order is not cancelable")
 
 
+@pytest.mark.usefixtures("fake_clock")
 class TestAlpacaUnfilledOrders:
     """Tests for the fills that fill_orders reports when an order does not fill."""
-
-    @pytest.fixture(autouse=True)
-    def clock(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Move time only while the code sleeps, so no test waits."""
-        now = [0.0]
-
-        def pass_time(seconds: float) -> None:
-            now[0] += seconds
-
-        monkeypatch.setattr("hyperdrive.Exchange.monotonic", lambda: now[0])
-        monkeypatch.setattr("hyperdrive.Exchange.sleep", pass_time)
 
     def fill(self, alpaca: Any, account: FakeAccount, paper: bool = False) -> Any:
         """Place every order of the account and wait for the fills."""

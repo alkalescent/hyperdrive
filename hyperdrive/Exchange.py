@@ -564,6 +564,42 @@ class Kraken(CEX):
         order["order_id"] = order_id
         return order
 
+    def await_order(self, order_id: str) -> dict[str, Any]:
+        """Wait for an order to end and return it in the standardized format.
+
+        A market order can still be pending right after it is placed. One that
+        is open when the time is up is returned as it stands, so the caller can
+        record it either way.
+
+        Args:
+            order_id: Transaction ID of the order.
+
+        Returns:
+            Standardized order data.
+
+        Raises:
+            TimeoutError: If the order could not be read before the time was up.
+        """
+        order: dict[str, Any] = {}
+        deadline = monotonic() + C.ORDER_FILL_TIMEOUT
+        while True:
+            try:
+                order = self.get_order(order_id)
+            except Exception as error:
+                # The order stands at the exchange, so keep asking for it.
+                print(f"Order {order_id} could not be read: {error}")
+            if order.get("status") in C.KRAKEN_ENDED_STATES:
+                break
+            if monotonic() >= deadline:
+                print(f"Order {order_id} has not ended after {C.ORDER_FILL_TIMEOUT}s")
+                break
+            sleep(C.KRAKEN_POLL_DELAY)
+
+        if not order:
+            raise TimeoutError(f"Order {order_id} could not be read")
+        trades = self.get_trades(order.get("trades") or [])
+        return self.standardize_order(order, trades)
+
     def get_trades(self, trade_ids: list[str]) -> list[dict[str, Any]]:
         """Get trade details for multiple trade IDs.
 
@@ -582,11 +618,12 @@ class Kraken(CEX):
             endpoint,
         ]
         url = "/".join(parts)
-        data = {"txid": ",".join(trade_ids), "trades": True}
-        response = self.make_auth_req(url, data)
-        trades = [
-            {**response[trade_id], **{"trade_id": trade_id}} for trade_id in trade_ids
-        ]
+        trades: list[dict[str, Any]] = []
+        for start in range(0, len(trade_ids), C.KRAKEN_MAX_TRADE_IDS):
+            batch = trade_ids[start : start + C.KRAKEN_MAX_TRADE_IDS]
+            data = {"txid": ",".join(batch), "trades": True}
+            response = self.make_auth_req(url, data)
+            trades += [{**response[id], "trade_id": id} for id in batch]
         return trades
 
     def standardize_order(
@@ -604,15 +641,18 @@ class Kraken(CEX):
         std: dict[str, Any] = {}
         std["symbol"] = order["descr"]["pair"]
         std["orderId"] = order["order_id"]
-        std["transactTime"] = int((order["closetm"] + order["opentm"]) / 2 * 1000)
+        # Kraken leaves closetm out until the order has closed.
+        closed = order.get("closetm", order["opentm"])
+        std["transactTime"] = int((closed + order["opentm"]) / 2 * 1000)
         std["price"] = round(float(order["price"]), 10)
         side = order["descr"]["type"].upper()
-        origQty = float(order["vol"])
+        origQty: float | None = float(order["vol"])
         if side == C.BUY:
             # Buys are submitted with the viqc flag, so Kraken reports vol in the
             # quote currency. Divide by price to recover base quantity. A stricter
-            # test is `"viqc" in order["oflags"].split(",")`.
-            origQty = round(origQty / std["price"], 10)
+            # test is `"viqc" in order["oflags"].split(",")`. An order that did not
+            # trade has no price to divide by.
+            origQty = round(origQty / std["price"], 10) if std["price"] else None
         std["origQty"] = origQty
         std["executedQty"] = float(order["vol_exec"])
         std["cummulativeQuoteQty"] = round(std["price"] * std["executedQty"], 10)
