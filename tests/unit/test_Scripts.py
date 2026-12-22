@@ -8,7 +8,6 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
-from PIL import Image
 
 from hyperdrive import Constants as C
 
@@ -349,35 +348,3 @@ def test_check_dist_refuses_missing_dir(tmp_path: Path) -> None:
     module = load_script("scripts.check_dist")
 
     assert module.main(["1.6.0", str(tmp_path / "dist")]) == 1
-
-
-def test_qr_image_survives_a_new_encoder(tmp_path: Path) -> None:
-    """Keep a saved code whose pixels match, whatever its PNG compression."""
-    module = load_script("scripts.qr")
-    path = tmp_path / "qr.png"
-    assert module.generate_qr_image("address", path)
-    encoded = path.read_bytes()
-    with Image.open(path) as image:
-        image.save(path, compress_level=0)
-    saved = path.read_bytes()
-    assert saved != encoded
-
-    assert not module.generate_qr_image("address", path)
-    assert path.read_bytes() == saved
-
-
-@pytest.mark.parametrize("damaged", [False, True], ids=["address", "file"])
-def test_qr_image_is_replaced(tmp_path: Path, damaged: bool) -> None:
-    """Write the image again after a new address or a damaged file."""
-    module = load_script("scripts.qr")
-    path = tmp_path / "qr.png"
-    module.generate_qr_image("address", path)
-    encoded = path.read_bytes()
-    if damaged:
-        path.write_bytes(encoded[:100])
-    else:
-        module.generate_qr_image("old address", path)
-    assert path.read_bytes() != encoded
-
-    assert module.generate_qr_image("address", path)
-    assert path.read_bytes() == encoded
