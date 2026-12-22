@@ -228,9 +228,14 @@ class TimeTraveller:
             None: This function does not return anything.
         """
         # time could be "00:00"
-        curr = datetime.now(tz)
-        prev_sched = datetime.combine(curr.date(), self.get_time(time), tz)
-        next_sched = prev_sched + timedelta(days=1)
+        today = datetime.combine(datetime.now(tz).date(), self.get_time(time))
+        # A pytz zone, such as TZ, finds the offset of a day only in localize().
+        localize = getattr(tz, "localize", lambda day: day.replace(tzinfo=tz))
+        # Compare in UTC, because the clocks of a zone skip or repeat an hour.
+        prev_sched, next_sched = (
+            localize(day).astimezone(UTC) for day in (today, today + timedelta(days=1))
+        )
+        curr = datetime.now(UTC)
 
         prev_diff = self.get_diff(curr, prev_sched)
         next_diff = self.get_diff(curr, next_sched)
@@ -242,7 +247,7 @@ class TimeTraveller:
         diff = self.get_diff(curr, sched) if sched > curr else 0
 
         while diff > 0:
-            curr = datetime.now(tz)
+            curr = datetime.now(UTC)
             diff = self.get_diff(curr, sched) if sched > curr else 0
             sleep(diff)
 
