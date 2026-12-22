@@ -1150,6 +1150,20 @@ class TestAlpacaUnfilledOrders:
 
         assert error.value.orders == []
 
+    def test_unconfirmed_cancellation_keeps_the_partial_fill(self, alpaca: Any) -> None:
+        """Shares seen in the last read are held, whether or not the order ended."""
+        account = FakeAccount(
+            {"a": {"status": "partially_filled", "filled_qty": "1.5"}},
+            after_cancel={"a": {"status": "pending_cancel", "filled_qty": "2"}},
+        )
+
+        with pytest.raises(
+            UnfilledOrderError, match="not confirmed: a; filled in part: a$"
+        ) as error:
+            self.fill(alpaca, account)
+
+        assert [order["filled_qty"] for order in error.value.orders] == ["2"]
+
     def test_placed_order_is_logged_before_the_next_one(
         self, alpaca: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:

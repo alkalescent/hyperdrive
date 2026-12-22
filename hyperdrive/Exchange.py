@@ -124,7 +124,7 @@ class AlpacaEx(CEX):
                 open at the deadline and did not fill before its cancellation.
         """
         ended: list[dict[str, Any]] = []
-        pending: set[str] = set()
+        pending: dict[str, dict[str, Any]] = {}
         for symbol in symbols:
             order = func(symbol, **kwargs)
             # Logged at once, so the order can be found if the run stops here.
@@ -132,7 +132,7 @@ class AlpacaEx(CEX):
             if order["status"] == "filled":
                 ended.append(order)
             else:
-                pending.add(order["id"])
+                pending[order["id"]] = order
 
         timeout = C.ORDER_FILL_TEST_TIMEOUT if self.paper else C.ORDER_FILL_TIMEOUT
         ended += self.await_orders(pending, timeout)
@@ -150,13 +150,13 @@ class AlpacaEx(CEX):
         filled = [order for order in ended if order["status"] == "filled"]
         partial = [
             order
-            for order in ended
+            for order in [*ended, *pending.values()]
             if order["status"] != "filled" and float(order.get("filled_qty") or 0) > 0
         ]
         problems = {
             f"Cancelled orders unfilled after {timeout}s": late
             - {order["id"] for order in filled},
-            "cancellation not confirmed": pending,
+            "cancellation not confirmed": set(pending),
             "filled in part": {order["id"] for order in partial},
         }
         message = "; ".join(
@@ -170,11 +170,14 @@ class AlpacaEx(CEX):
             print(message)
         return filled
 
-    def await_orders(self, pending: set[str], timeout: float) -> list[dict[str, Any]]:
+    def await_orders(
+        self, pending: dict[str, dict[str, Any]], timeout: float
+    ) -> list[dict[str, Any]]:
         """Poll open orders until all of them ended or the time is up.
 
         Args:
-            pending: IDs of the open orders. Each one that ends is removed.
+            pending: The last read of each open order by its ID. Each one that
+                ends is removed.
             timeout: Seconds to wait.
 
         Returns:
@@ -194,9 +197,10 @@ class AlpacaEx(CEX):
                     # Finished at the broker and will not fill any further.
                     print(f"Order {id} ended as {order['status']}")
                 elif order["status"] != "filled":
+                    pending[id] = order
                     continue
                 ended.append(order)
-                pending.discard(id)
+                del pending[id]
             if pending:
                 sleep(C.ORDER_POLL_DELAY)
         return ended
