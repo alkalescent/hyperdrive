@@ -87,6 +87,11 @@ source = "vcs"
 [tool.hatch.build.hooks.vcs]
 version-file = "hyperdrive/_version.py"
 
+[tool.uv]
+# uv locks no release younger than this, the wait Renovate gives an update
+# (renovate.json). A frozen install takes the lock file as it is.
+exclude-newer = "7 days"
+
 [tool.ruff]
 target-version = "py311"
 line-length = 88

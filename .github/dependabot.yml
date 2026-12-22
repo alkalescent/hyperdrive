@@ -9,6 +9,10 @@ updates:
     directory: "/" # Location of pyproject.toml and uv.lock
     schedule:
       interval: "monthly"
+    # As long as uv waits ([tool.uv] in pyproject.toml), which refuses a
+    # younger release
+    cooldown:
+      default-days: 7
     groups:
       # Each merge to master cuts a release, so minor and patch updates share
       # one pull request; each major update still gets its own
@@ -26,6 +30,8 @@ updates:
     schedule:
       # Check for updates to GitHub Actions monthly
       interval: "monthly"
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns: ["*"]
