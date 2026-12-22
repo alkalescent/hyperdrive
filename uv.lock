@@ -1451,6 +1451,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "autogluon" },
     { name = "freezegun" },
     { name = "moto" },
     { name = "ordered-set" },
@@ -1502,6 +1503,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "autogluon", specifier = "==1.5.0" },
     { name = "freezegun" },
     { name = "moto" },
     { name = "ordered-set" },
