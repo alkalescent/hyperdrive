@@ -2,31 +2,41 @@
 
 This module contains classes for retrieving financial data including stock prices,
 dividends, splits, and crypto indicators from providers like Polygon, Alpaca,
-BLS, and Glassnode.
+BLS, Bitview, and the Bitcoin network.
 """
 
-import json
+# import json
 import logging
 import os
 from collections.abc import Callable, Generator, Iterable, Iterator
 from datetime import datetime
 from io import StringIO
-from random import random
+
+# from random import random
 from time import sleep, time
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import requests
 from dotenv import find_dotenv, load_dotenv
 from polygon import RESTClient
-from selenium import webdriver
-from selenium.webdriver.chrome.options import Options as ChromeOptions
-from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.support.ui import WebDriverWait
 
+# from selenium import webdriver
+# from selenium.webdriver.chrome.options import Options as ChromeOptions
+# from selenium.webdriver.common.by import By
+# from selenium.webdriver.common.keys import Keys
+# from selenium.webdriver.support import expected_conditions as EC
+# from selenium.webdriver.support.ui import WebDriverWait
 from . import Constants as C
+from .Bitcoin import (
+    DAY,
+    HALVING_BLOCKS,
+    HASHES_PER_DIFFICULTY,
+    HeaderClient,
+    get_difficulty,
+    get_supply,
+)
 from .Calculus import Calculator
 from .Constants import PathFinder
 from .FileOps import FileReader, FileWriter
@@ -41,6 +51,16 @@ NASDAQ_NDX_API_URL = "https://api.nasdaq.com/api/quote/list-type/nasdaq100"
 NDX_MIN_SECURITIES = 100
 NDX_MAX_SECURITIES = 110
 NDX_MAX_API_AGE_DAYS = 7
+# The stock-to-flow price model: exp(-1.84) * (stock / flow) ** 3.36, where the
+# stock leaves out a million lost coins and the flow is the last 365 days' issue.
+S2F_LOST_COINS = 1_000_000
+S2F_INTERCEPT = -1.84
+S2F_EXPONENT = 3.36
+# Bitview promises no uptime and the scripts ask once or twice, so a call keeps
+# trying for nine minutes.
+BITVIEW_TRIES = 10
+BITVIEW_DELAY = 60
+BITVIEW_MAX_LAG = 6  # blocks, about an hour
 
 
 class MarketData:
@@ -452,27 +472,28 @@ class MarketData:
             return filename
         return None
 
-    def standardize_s2f_ratio(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Standardize stock-to-flow ratio data.
-
-        Args:
-            df: Raw S2F DataFrame.
-
-        Returns:
-            Standardized DataFrame with [TIME, HALVING, RATIO] columns.
-        """
-        full_mapping = dict(
-            zip(
-                ["t", "o.daysTillHalving", "o.ratio"],
-                [C.TIME, C.HALVING, C.RATIO],
-                strict=True,
-            )
-        )
-        filename = self.finder.get_s2f_path()
-        df = self.standardize(
-            df, full_mapping, filename, [C.TIME, C.HALVING, C.RATIO], 0
-        )
-        return df[self.get_indexer({C.TIME, C.HALVING, C.RATIO}, df.columns)]
+    # Field names of the vendor client commented out at the end of this file.
+    # def standardize_s2f_ratio(self, df: pd.DataFrame) -> pd.DataFrame:
+    #     """Standardize stock-to-flow ratio data.
+    #
+    #     Args:
+    #         df: Raw S2F DataFrame.
+    #
+    #     Returns:
+    #         Standardized DataFrame with [TIME, HALVING, RATIO] columns.
+    #     """
+    #     full_mapping = dict(
+    #         zip(
+    #             ["t", "o.daysTillHalving", "o.ratio"],
+    #             [C.TIME, C.HALVING, C.RATIO],
+    #             strict=True,
+    #         )
+    #     )
+    #     filename = self.finder.get_s2f_path()
+    #     df = self.standardize(
+    #         df, full_mapping, filename, [C.TIME, C.HALVING, C.RATIO], 0
+    #     )
+    #     return df[self.get_indexer({C.TIME, C.HALVING, C.RATIO}, df.columns)]
 
     def get_s2f_ratio(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
         """Get cached stock-to-flow ratio data.
@@ -513,35 +534,36 @@ class MarketData:
             return filename
         return None
 
-    def standardize_diff_ribbon(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Standardize difficulty ribbon data.
-
-        Args:
-            df: Raw difficulty ribbon DataFrame.
-
-        Returns:
-            Standardized DataFrame with moving average columns.
-        """
-        full_mapping = dict(
-            zip(
-                [
-                    "t",
-                    "o.ma9",
-                    "o.ma14",
-                    "o.ma25",
-                    "o.ma40",
-                    "o.ma60",
-                    "o.ma90",
-                    "o.ma128",
-                    "o.ma200",
-                ],
-                [C.TIME] + C.MAs,
-                strict=True,
-            )
-        )
-        filename = self.finder.get_diff_ribbon_path()
-        df = self.standardize(df, full_mapping, filename, [C.TIME] + C.MAs, 0)
-        return df[self.get_indexer(set([C.TIME] + C.MAs), df.columns)]
+    # Field names of the vendor client commented out at the end of this file.
+    # def standardize_diff_ribbon(self, df: pd.DataFrame) -> pd.DataFrame:
+    #     """Standardize difficulty ribbon data.
+    #
+    #     Args:
+    #         df: Raw difficulty ribbon DataFrame.
+    #
+    #     Returns:
+    #         Standardized DataFrame with moving average columns.
+    #     """
+    #     full_mapping = dict(
+    #         zip(
+    #             [
+    #                 "t",
+    #                 "o.ma9",
+    #                 "o.ma14",
+    #                 "o.ma25",
+    #                 "o.ma40",
+    #                 "o.ma60",
+    #                 "o.ma90",
+    #                 "o.ma128",
+    #                 "o.ma200",
+    #             ],
+    #             [C.TIME] + C.MAs,
+    #             strict=True,
+    #         )
+    #     )
+    #     filename = self.finder.get_diff_ribbon_path()
+    #     df = self.standardize(df, full_mapping, filename, [C.TIME] + C.MAs, 0)
+    #     return df[self.get_indexer(set([C.TIME] + C.MAs), df.columns)]
 
     def get_diff_ribbon(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
         """Get cached difficulty ribbon data.
@@ -597,7 +619,7 @@ class MarketData:
         """
         full_mapping = dict(
             zip(
-                ["t", "v"],
+                ["date", "sopr_24h"],
                 [C.TIME, C.SOPR],
                 strict=True,
             )
@@ -1348,218 +1370,405 @@ class LaborStats(MarketData):
         )
 
 
-class Glassnode(MarketData):
-    """Market data provider for Glassnode crypto analytics API."""
+class BitcoinData(MarketData):
+    """Market data provider for metrics that follow from Bitcoin's block headers."""
 
-    def __init__(self, use_cookies: bool = False) -> None:
-        """Initialize the Glassnode data provider.
-
-        Args:
-            use_cookies: Use browser-based authentication (default: False).
-        """
+    def __init__(self) -> None:
+        """Initialize the provider without contacting the network."""
         super().__init__()
-        self.base = "https://api.glassnode.com"
-        self.version = "v1"
-        self.token = os.environ.get("GLASSNODE")
-        self.provider = "glassnode"
-        self.use_cookies = use_cookies
-        if self.use_cookies:
-            self.use_auth()
-
-    def use_auth(self) -> None:
-        """Authenticate via browser to get session cookies."""
-        options = ChromeOptions()
-        options.add_argument("--headless")
-        options.add_argument("--no-sandbox")
-        options.add_argument("--disable-dev-shm-usage")
-        options.set_capability("goog:loggingPrefs", {"performance": "ALL"})
-
-        driver = webdriver.Chrome(options=options)
-        driver.get("https://studio.glassnode.com/auth/login")
-        delay = 10
-
-        def get_element(id: str) -> Any:  # noqa: A002
-            return WebDriverWait(driver, delay).until(
-                EC.presence_of_element_located((By.ID, id))
-            )
-
-        email = get_element("email")
-        email.send_keys(os.environ["RH_USERNAME"])
-        password = get_element("current-password")
-        password.send_keys(os.environ["GLASSNODE_PASS"])
-        password.send_keys(Keys.ENTER)
-        sleep(15)
-        driver.get("https://studio.glassnode.com/metrics")
-        sleep(5)
-        url = (
-            "https://api.glassnode.com/v1/metrics/market/price_usd_close"
-            "?a=BTC&i=24h&referer=charts"
-        )
-        driver.get(url)
-        sleep(5)
-
-        raw_logs = driver.get_log("performance")
-        logs = [json.loads(raw_log["message"])["message"] for raw_log in raw_logs]
-
-        def log_filter(log_: dict[str, Any]) -> bool:
-            return (
-                log_["method"] == "Network.requestWillBeSent"
-                and log_["params"]["request"]["url"] == url
-                and log_["params"]["request"]["method"] == "GET"
-            )
-
-        self.headers = [
-            log["params"]["request"]["headers"] for log in filter(log_filter, logs)
-        ][-1]
-        self.cookies = {
-            cookie["name"]: cookie["value"] for cookie in driver.get_cookies()
-        }
-
-    def make_request(self, url: str) -> requests.Response:
-        """Make authenticated request to Glassnode API.
-
-        Args:
-            url: API endpoint URL.
-
-        Returns:
-            Response object from the API.
-        """
-        params: dict[str, str] = {
-            "a": "BTC",
-            "c": "native",
-            "i": "24h",
-            "referer": "charts",
-        }
-        if self.use_cookies:
-            headers = self.headers
-            cookies = self.cookies
-        else:
-            params["api_key"] = self.token or ""
-            headers = {}
-            cookies = {}
-        response = requests.get(
-            url, params=params, headers=headers, cookies=cookies, timeout=C.API_TIMEOUT
-        )
-        sleep(random() * 5)
-        return response
+        self.client = HeaderClient()
+        self.provider = "bitcoin"
 
     def get_s2f_ratio(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
-        """Fetch stock-to-flow ratio from Glassnode API.
+        """Compute the stock-to-flow model price and the wait for the next halving.
 
         Args:
             timeframe: Time range for data (default: "max").
             **kwargs: Additional arguments.
 
         Returns:
-            DataFrame with S2F ratio history.
+            DataFrame with S2F ratio history, one row per finished UTC day. RATIO
+            holds the model's price in dollars, and HALVING the days from the end
+            of the row's day to the day of the halving.
 
         Raises:
-            Exception: If API request fails.
+            HeaderError: If no source has current block headers.
         """
 
         def _get_s2f_ratio(timeframe: str) -> pd.DataFrame:
-            parts = [
-                self.base,
-                self.version,
-                "metrics",
-                "indicators",
-                "stock_to_flow_ratio",
-            ]
-            url = "/".join(parts)
-            empty = pd.DataFrame()
-            response = self.make_request(url)
+            df = self.client.get_days()
+            days, blocks = df[C.TIME], df[C.BLOCKS]
 
-            if response.ok:
-                data = response.json()
-            else:
-                raise Exception(
-                    "Invalid response from Glassnode for S2F Ratio", response
-                )
+            supply = get_supply(blocks)
+            stock_to_flow = (supply - S2F_LOST_COINS) / supply.diff(365)
+            df[C.RATIO] = np.exp(S2F_INTERCEPT) * stock_to_flow**S2F_EXPONENT
 
-            if data == []:
-                return empty
+            # The next halving's day is an estimate, at the pace of the last 365
+            # days. The days of the earlier ones are known.
+            height = blocks - 1
+            blocks_left = HALVING_BLOCKS - height.iloc[-1] % HALVING_BLOCKS
+            pace = blocks.diff(365).iloc[-1] / 365
+            days_left = pd.Timedelta(days=np.ceil(blocks_left / pace))
+            halvings = days.where((height // HALVING_BLOCKS).diff() > 0)
+            next_halving = halvings.shift(-1).bfill().fillna(days.iloc[-1] + days_left)
+            df[C.HALVING] = (next_halving - days).dt.days - 1
 
-            df = pd.json_normalize(data)
-            df["t"] = pd.to_datetime(df["t"], unit="s")
-            df = self.standardize_s2f_ratio(df)
+            df = df[[C.TIME, C.HALVING, C.RATIO]].dropna()
             return self.reader.data_in_timeframe(df, C.TIME, timeframe)
 
         return self.try_again(func=_get_s2f_ratio, timeframe=timeframe, **kwargs)
 
     def get_diff_ribbon(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
-        """Fetch difficulty ribbon from Glassnode API.
+        """Compute the moving averages of mining difficulty.
 
         Args:
             timeframe: Time range for data (default: "max").
             **kwargs: Additional arguments.
 
         Returns:
-            DataFrame with difficulty ribbon moving averages.
+            DataFrame with difficulty moving averages, one row per finished UTC day,
+            in the hashes a block takes on average.
 
         Raises:
-            Exception: If API request fails.
+            HeaderError: If no source has current block headers.
         """
 
         def _get_diff_ribbon(timeframe: str) -> pd.DataFrame:
-            parts = [
-                self.base,
-                self.version,
-                "metrics",
-                "indicators",
-                "difficulty_ribbon",
-            ]
-            url = "/".join(parts)
-            empty = pd.DataFrame()
-            response = self.make_request(url)
-
-            if response.ok:
-                data = response.json()
-            else:
-                raise Exception(
-                    "Invalid response from Glassnode for Difficulty Ribbon", response
-                )
-
-            if data == []:
-                return empty
-
-            df = pd.json_normalize(data)
-            df["t"] = pd.to_datetime(df["t"], unit="s")
-            df = self.standardize_diff_ribbon(df)
+            df = self.client.get_days()
+            difficulty = df[C.BITS].map(get_difficulty) * HASHES_PER_DIFFICULTY
+            for column in C.MAs:
+                window = int(column.removeprefix("MA"))
+                df[column] = self.calculator.roll(difficulty, window)
+            df = df[[C.TIME, *C.MAs]].dropna()
             return self.reader.data_in_timeframe(df, C.TIME, timeframe)
 
         return self.try_again(func=_get_diff_ribbon, timeframe=timeframe, **kwargs)
 
+
+class Bitview(MarketData):
+    """Market data provider for Bitview, a free server of on-chain metrics.
+
+    It needs no account or key. Its data is under CC BY 4.0, which allows
+    commercial use and asks for credit where the data is published again:
+    https://bitview.space/terms/
+    """
+
+    def __init__(self, client: HeaderClient | None = None) -> None:
+        """Initialize the Bitview data provider.
+
+        Args:
+            client: Source of the chain's length (default: a new one).
+        """
+        super().__init__()
+        self.base = "https://bitview.space/api"
+        self.client = client or HeaderClient()
+        self.provider = "bitview"
+
     def get_sopr(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
-        """Fetch SOPR from Glassnode API.
+        """Get the daily Spent Output Profit Ratio.
+
+        The site promises no uptime, so when it is down or behind the chain the
+        stored rows stand in, as long as an earlier run today brought them up to
+        yesterday.
 
         Args:
             timeframe: Time range for data (default: "max").
             **kwargs: Additional arguments.
 
         Returns:
-            DataFrame with SOPR history.
+            DataFrame with SOPR history, one row per finished UTC day.
 
         Raises:
-            Exception: If API request fails.
+            Exception: If neither Bitview nor the stored file covers yesterday.
         """
 
         def _get_sopr(timeframe: str) -> pd.DataFrame:
-            parts = [self.base, self.version, "metrics", "indicators", "sopr"]
-            url = "/".join(parts)
-            empty = pd.DataFrame()
-            response = self.make_request(url)
+            day, blocks = self.client.get_days()[[C.TIME, C.BLOCKS]].iloc[-1]
+            response = requests.get(
+                f"{self.base}/series/bulk",
+                params={
+                    "series": "date,sopr_24h,block_count_cumulative",
+                    "index": "day1",
+                    "format": "csv",
+                },
+                timeout=C.API_TIMEOUT,
+            )
+            if not response.ok:
+                raise Exception(
+                    "Invalid response from Bitview for SOPR",
+                    response.status_code,
+                    response.text[:200],
+                )
 
-            if response.ok:
-                data = response.json()
-            else:
-                raise Exception("Invalid response from Glassnode for SOPR", response)
+            # Each value covers the 24 hours before the last block counted, so a
+            # server that is hours behind gives another value for the same day.
+            df = pd.read_csv(StringIO(response.text), parse_dates=["date"]).dropna()
+            counted = df.loc[df["date"] == day, "block_count_cumulative"].sum()
+            if counted < blocks - BITVIEW_MAX_LAG:
+                raise Exception(
+                    f"Bitview has {counted:.0f} of the {blocks} blocks up to "
+                    f"{day.date()}."
+                )
 
-            if data == []:
-                return empty
-
-            df = pd.json_normalize(data)
-            df["t"] = pd.to_datetime(df["t"], unit="s")
-            df = self.standardize_sopr(df)
+            df = self.standardize_sopr(df[df["date"] <= day])
             return self.reader.data_in_timeframe(df, C.TIME, timeframe)
 
-        return self.try_again(func=_get_sopr, timeframe=timeframe, **kwargs)
+        kwargs["retries"] = max(kwargs.get("retries", 0), BITVIEW_TRIES)
+        kwargs["delay"] = max(kwargs.get("delay", 0), BITVIEW_DELAY)
+        try:
+            return self.try_again(func=_get_sopr, timeframe=timeframe, **kwargs)
+        except Exception as e:
+            stored = self.reader.load_csv(self.finder.get_sopr_path())
+            yesterday = pd.Timestamp((time() // DAY - 1) * DAY, unit="s")
+            if stored.empty or pd.to_datetime(stored[C.TIME]).max() < yesterday:
+                raise
+            LOGGER.warning("Bitview has no current SOPR, so stored rows stand: %s", e)
+            return self.reader.data_in_timeframe(stored, C.TIME, timeframe)
+
+
+class Glassnode(BitcoinData):
+    """Earlier name of the indicators' source, kept for the scripts that import it."""
+
+    def __init__(self, use_cookies: bool = False) -> None:
+        """Initialize the providers, which have nothing to log in to.
+
+        Args:
+            use_cookies: Accepted from older callers and ignored.
+        """
+        super().__init__()
+        self.bitview = Bitview(self.client)
+
+    def get_sopr(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
+        """Get the daily Spent Output Profit Ratio from Bitview.
+
+        Args:
+            timeframe: Time range for data (default: "max").
+            **kwargs: Additional arguments.
+
+        Returns:
+            DataFrame with SOPR history, one row per finished UTC day.
+        """
+        return self.bitview.get_sopr(timeframe=timeframe, **kwargs)
+
+
+# The Glassnode client below stopped working on 2026-08-24, when its browser
+# login did. BitcoinData computes the same S2F ratio and difficulty ribbon from
+# block headers, and Bitview serves SOPR. To bring the client back, uncomment it
+# with its imports at the top, the standardize methods in MarketData, and its
+# tests, and drop the class of the same name above.
+#
+# class Glassnode(MarketData):
+#     """Market data provider for Glassnode crypto analytics API."""
+#
+#     def __init__(self, use_cookies: bool = False) -> None:
+#         """Initialize the Glassnode data provider.
+#
+#         Args:
+#             use_cookies: Use browser-based authentication (default: False).
+#         """
+#         super().__init__()
+#         self.base = "https://api.glassnode.com"
+#         self.version = "v1"
+#         self.token = os.environ.get("GLASSNODE")
+#         self.provider = "glassnode"
+#         self.use_cookies = use_cookies
+#         if self.use_cookies:
+#             self.use_auth()
+#
+#     def use_auth(self) -> None:
+#         """Authenticate via browser to get session cookies."""
+#         options = ChromeOptions()
+#         options.add_argument("--headless")
+#         options.add_argument("--no-sandbox")
+#         options.add_argument("--disable-dev-shm-usage")
+#         options.set_capability("goog:loggingPrefs", {"performance": "ALL"})
+#
+#         driver = webdriver.Chrome(options=options)
+#         driver.get("https://studio.glassnode.com/auth/login")
+#         delay = 10
+#
+#         def get_element(id: str) -> Any:  # noqa: A002
+#             return WebDriverWait(driver, delay).until(
+#                 EC.presence_of_element_located((By.ID, id))
+#             )
+#
+#         email = get_element("email")
+#         email.send_keys(os.environ["RH_USERNAME"])
+#         password = get_element("current-password")
+#         password.send_keys(os.environ["GLASSNODE_PASS"])
+#         password.send_keys(Keys.ENTER)
+#         sleep(15)
+#         driver.get("https://studio.glassnode.com/metrics")
+#         sleep(5)
+#         url = (
+#             "https://api.glassnode.com/v1/metrics/market/price_usd_close"
+#             "?a=BTC&i=24h&referer=charts"
+#         )
+#         driver.get(url)
+#         sleep(5)
+#
+#         raw_logs = driver.get_log("performance")
+#         logs = [json.loads(raw_log["message"])["message"] for raw_log in raw_logs]
+#
+#         def log_filter(log_: dict[str, Any]) -> bool:
+#             return (
+#                 log_["method"] == "Network.requestWillBeSent"
+#                 and log_["params"]["request"]["url"] == url
+#                 and log_["params"]["request"]["method"] == "GET"
+#             )
+#
+#         self.headers = [
+#             log["params"]["request"]["headers"] for log in filter(log_filter, logs)
+#         ][-1]
+#         self.cookies = {
+#             cookie["name"]: cookie["value"] for cookie in driver.get_cookies()
+#         }
+#
+#     def make_request(self, url: str) -> requests.Response:
+#         """Make authenticated request to Glassnode API.
+#
+#         Args:
+#             url: API endpoint URL.
+#
+#         Returns:
+#             Response object from the API.
+#         """
+#         params: dict[str, str] = {
+#             "a": "BTC",
+#             "c": "native",
+#             "i": "24h",
+#             "referer": "charts",
+#         }
+#         if self.use_cookies:
+#             headers = self.headers
+#             cookies = self.cookies
+#         else:
+#             params["api_key"] = self.token or ""
+#             headers = {}
+#             cookies = {}
+#         response = requests.get(
+#             url, params=params, headers=headers, cookies=cookies, timeout=C.API_TIMEOUT
+#         )
+#         sleep(random() * 5)
+#         return response
+#
+#     def get_s2f_ratio(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
+#         """Fetch stock-to-flow ratio from Glassnode API.
+#
+#         Args:
+#             timeframe: Time range for data (default: "max").
+#             **kwargs: Additional arguments.
+#
+#         Returns:
+#             DataFrame with S2F ratio history.
+#
+#         Raises:
+#             Exception: If API request fails.
+#         """
+#
+#         def _get_s2f_ratio(timeframe: str) -> pd.DataFrame:
+#             parts = [
+#                 self.base,
+#                 self.version,
+#                 "metrics",
+#                 "indicators",
+#                 "stock_to_flow_ratio",
+#             ]
+#             url = "/".join(parts)
+#             empty = pd.DataFrame()
+#             response = self.make_request(url)
+#
+#             if response.ok:
+#                 data = response.json()
+#             else:
+#                 raise Exception(
+#                     "Invalid response from Glassnode for S2F Ratio", response
+#                 )
+#
+#             if data == []:
+#                 return empty
+#
+#             df = pd.json_normalize(data)
+#             df["t"] = pd.to_datetime(df["t"], unit="s")
+#             df = self.standardize_s2f_ratio(df)
+#             return self.reader.data_in_timeframe(df, C.TIME, timeframe)
+#
+#         return self.try_again(func=_get_s2f_ratio, timeframe=timeframe, **kwargs)
+#
+#     def get_diff_ribbon(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
+#         """Fetch difficulty ribbon from Glassnode API.
+#
+#         Args:
+#             timeframe: Time range for data (default: "max").
+#             **kwargs: Additional arguments.
+#
+#         Returns:
+#             DataFrame with difficulty ribbon moving averages.
+#
+#         Raises:
+#             Exception: If API request fails.
+#         """
+#
+#         def _get_diff_ribbon(timeframe: str) -> pd.DataFrame:
+#             parts = [
+#                 self.base,
+#                 self.version,
+#                 "metrics",
+#                 "indicators",
+#                 "difficulty_ribbon",
+#             ]
+#             url = "/".join(parts)
+#             empty = pd.DataFrame()
+#             response = self.make_request(url)
+#
+#             if response.ok:
+#                 data = response.json()
+#             else:
+#                 raise Exception(
+#                     "Invalid response from Glassnode for Difficulty Ribbon", response
+#                 )
+#
+#             if data == []:
+#                 return empty
+#
+#             df = pd.json_normalize(data)
+#             df["t"] = pd.to_datetime(df["t"], unit="s")
+#             df = self.standardize_diff_ribbon(df)
+#             return self.reader.data_in_timeframe(df, C.TIME, timeframe)
+#
+#         return self.try_again(func=_get_diff_ribbon, timeframe=timeframe, **kwargs)
+#
+#     def get_sopr(self, timeframe: str = "max", **kwargs: Any) -> pd.DataFrame:
+#         """Fetch SOPR from Glassnode API.
+#
+#         Args:
+#             timeframe: Time range for data (default: "max").
+#             **kwargs: Additional arguments.
+#
+#         Returns:
+#             DataFrame with SOPR history.
+#
+#         Raises:
+#             Exception: If API request fails.
+#         """
+#
+#         def _get_sopr(timeframe: str) -> pd.DataFrame:
+#             parts = [self.base, self.version, "metrics", "indicators", "sopr"]
+#             url = "/".join(parts)
+#             empty = pd.DataFrame()
+#             response = self.make_request(url)
+#
+#             if response.ok:
+#                 data = response.json()
+#             else:
+#                 raise Exception("Invalid response from Glassnode for SOPR", response)
+#
+#             if data == []:
+#                 return empty
+#
+#             df = pd.json_normalize(data)
+#             df["t"] = pd.to_datetime(df["t"], unit="s")
+#             df = self.standardize_sopr(df)
+#             return self.reader.data_in_timeframe(df, C.TIME, timeframe)
+#
+#         return self.try_again(func=_get_sopr, timeframe=timeframe, **kwargs)

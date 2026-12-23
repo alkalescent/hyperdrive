@@ -58,6 +58,7 @@ IDX_DIR = "indices"
 # providers
 POLY_DIR = "polygon"
 ALPACA_DIR = "alpaca"
+BTC_DIR = "bitcoin"
 # models
 MODELS_DIR = "models"
 
@@ -102,6 +103,10 @@ DELTA = "Delta"
 
 # Unemployment
 UN_RATE = "UnRate"
+
+# Bitcoin
+BLOCKS = "Blocks"  # blocks in the chain, the genesis block included
+BITS = "Bits"  # proof-of-work target in compact form
 
 # S2F
 HALVING = "Halving"
@@ -334,6 +339,22 @@ class PathFinder:
             Path to the SOPR CSV file.
         """
         return os.path.join(DATA_DIR, "sopr.csv")
+
+    def get_headers_path(self) -> str:
+        """Get the path to the block headers read since the compiled checkpoint.
+
+        Returns:
+            Path to the binary headers file.
+        """
+        return os.path.join(DATA_DIR, BTC_DIR, "headers.bin")
+
+    def get_bitcoin_days_path(self) -> str:
+        """Get the path to the compiled daily block counts and targets.
+
+        Returns:
+            Path to the CSV file that ships inside the package.
+        """
+        return os.path.join(os.path.dirname(__file__), "bitcoin_days.csv")
 
     def get_signals_path(self) -> str:
         """Get the path to the trading signals CSV.

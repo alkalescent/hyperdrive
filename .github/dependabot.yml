@@ -15,6 +15,11 @@ updates:
       uv:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # AutoGluon loads a model only in the version that saved it, so its version
+      # moves together with a newly trained model. See the cap in pyproject.toml
+      - dependency-name: "autogluon*"
+        versions: [">=1.6"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

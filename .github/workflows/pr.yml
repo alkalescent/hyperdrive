@@ -547,9 +547,6 @@ jobs:
         AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
         S3_BUCKET: ${{ secrets.S3_DEV_BUCKET }}
         POLYGON: ${{ secrets.POLYGON }}
-        GLASSNODE: ${{ secrets.GLASSNODE }}
-        RH_USERNAME: ${{ secrets.RH_USERNAME }}
-        GLASSNODE_PASS: ${{ secrets.GLASSNODE_PASS }}
         EMIT_SECRET: ${{ secrets.DEV_EMIT_SECRET }}
         SALT: ${{ secrets.SALT }}
         RH_PASSWORD: ${{ secrets.RH_PASSWORD }}
