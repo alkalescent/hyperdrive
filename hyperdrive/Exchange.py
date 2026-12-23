@@ -158,7 +158,11 @@ class AlpacaEx(CEX):
         late = set(pending)
         to_cancel = set(pending)
         deadline = monotonic() + C.ORDER_CANCEL_TIMEOUT
-        while pending and monotonic() < deadline:
+        time_is_up = False
+        while pending and not time_is_up:
+            # A round lasts longer the more orders are open. The last one starts when
+            # the time is up, so it comes after a minute of refused requests.
+            time_is_up = monotonic() >= deadline
             for id in to_cancel & set(pending):
                 try:
                     self.cancel_order(id)

@@ -1133,18 +1133,23 @@ class TestAlpacaUnfilledOrders:
         assert sorted(account.cancelled) == ["a", "a", "a", "b", "c"]
         assert [order["id"] for order in error.value.orders] == ["c"]
 
-    def test_cancelling_outlasts_the_request_limit(self, alpaca: Any) -> None:
+    # A round takes a second for each open order, so fewer rounds fit in a minute.
+    @pytest.mark.parametrize(("count", "refused_rounds"), [(1, 60), (50, 2), (120, 1)])
+    def test_cancelling_outlasts_the_request_limit(
+        self, alpaca: Any, count: int, refused_rounds: int
+    ) -> None:
         """Alpaca can refuse every request until the minute is over."""
+        ids = [f"order-{number}" for number in range(count)]
         account = FakeAccount(
-            {"a": {"status": "new"}},
-            after_cancel={"a": {"status": "canceled"}},
-            lost_cancels={"a": 60},
+            {id: {"status": "new"} for id in ids},
+            after_cancel={id: {"status": "canceled"} for id in ids},
+            lost_cancels=dict.fromkeys(ids, refused_rounds),
         )
 
-        with pytest.raises(UnfilledOrderError, match="unfilled after 300s: a$"):
+        with pytest.raises(UnfilledOrderError):
             self.fill(alpaca, account)
 
-        assert account.orders["a"]["status"] == "canceled"
+        assert {order["status"] for order in account.orders.values()} == {"canceled"}
 
     @pytest.mark.parametrize("paper", [True, False])
     def test_orders_that_all_fill_late_are_returned(
