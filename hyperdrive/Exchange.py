@@ -135,6 +135,8 @@ class AlpacaEx(CEX):
         for symbol in symbols:
             try:
                 order = func(symbol, **kwargs)
+                # Logged at once, so the order can be found if the run stops here.
+                print(f"Order {order['id']} placed", flush=True)
             except Exception as error:
                 error.add_note(
                     f"The order for {symbol} may still fill, unless Alpaca refused it."
@@ -145,8 +147,6 @@ class AlpacaEx(CEX):
                 # through before the call fails.
                 failure, unplaced = error, symbol
                 break
-            # Logged at once, so the order can be found if the run stops here.
-            print(f"Order {order['id']} placed", flush=True)
             if order["status"] == "filled":
                 ended.append(order)
             else:

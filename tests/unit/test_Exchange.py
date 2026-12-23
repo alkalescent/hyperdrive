@@ -1253,6 +1253,24 @@ class TestAlpacaUnfilledOrders:
 
         assert [order["id"] for order in error.value.orders] == ["a"]
 
+    def test_answer_without_an_id_sees_the_earlier_orders_through(
+        self, alpaca: Any
+    ) -> None:
+        """An order that cannot be followed is one that could not be placed."""
+        account = FakeAccount(
+            {"a": {"status": "new"}}, after_cancel={"a": {"status": "canceled"}}
+        )
+        alpaca.get_order = account.get_order
+        alpaca.cancel_order = account.cancel_order
+
+        def place(symbol: str) -> dict[str, str]:
+            return account.place(symbol) if symbol == "a" else {"message": "accepted"}
+
+        with pytest.raises(UnfilledOrderError, match="^Placing b failed after: a; "):
+            alpaca.fill_orders(["a", "b"], place)
+
+        assert account.cancelled == ["a"]
+
     def test_failed_first_placement_raises_its_own_error(
         self, alpaca: Any, fake_clock: list[float]
     ) -> None:
