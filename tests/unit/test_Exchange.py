@@ -1312,7 +1312,7 @@ class TestAlpacaUnfilledOrders:
         """A job that is stopped must leave the ID of every order in its log."""
         log = io.BytesIO()
         # A job's output is no terminal, so Python holds lines back until a flush.
-        monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(log))
+        monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(log, newline="\n"))
         logged = []
 
         def place(symbol: str) -> dict[str, str]:
