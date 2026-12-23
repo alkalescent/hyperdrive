@@ -326,6 +326,25 @@ class TestFileWriter:
         df = pd.read_csv(temp_files["csv2"])
         assert len(df) == len(test_dataframes["big_df"])
 
+    def test_update_csv_compares_with_the_bucket_it_saves_to(
+        self,
+        writer: FileWriter,
+        s3_bucket: Any,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A longer file in the live bucket must not stop a save to the dev one."""
+        key = (tmp_path / "prices.csv").as_posix()
+        s3 = boto3.resource("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="live").put_object(Key=key, Body=b"open\n1\n2\n3\n")
+        monkeypatch.setattr(Store, "get_bucket_name", lambda self: "live")
+        writer.store.bucket_name = s3_bucket.name
+
+        writer.update_csv(key, pd.DataFrame({"open": [4, 5]}))
+
+        stored = s3_bucket.Object(key).get()["Body"].read()
+        assert stored == b"open\n4\n5\n"
+
     def test_update_csv_saves_alpaca_order_strings(
         self, reader: FileReader, writer: FileWriter, tmp_path: Path
     ) -> None:
@@ -621,8 +640,7 @@ class TestFileReader:
             },
             "GetObject",
         )
-        # update_csv reads through a FileReader of its own, so every Store
-        # gets the failing bucket.
+        # The reader and the writer each have a Store.
         monkeypatch.setattr(Store, "get_bucket", MagicMock(return_value=failing))
         new = pd.DataFrame({"date": ["2026-11-20", "2026-11-21"], "open": [2.0, 2.0]})
 
@@ -735,13 +753,10 @@ class TestFileReader:
         writer: FileWriter,
         s3_bucket: Any,
         tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Test a run that places no orders before any are stored saves nothing."""
-        # update_csv reads through a FileReader of its own, so every Store
-        # gets the mocked bucket, which stores no orders file.
-        monkeypatch.setattr(Store, "get_bucket_name", lambda self: s3_bucket.name)
         reader.store.bucket_name = s3_bucket.name
+        writer.store.bucket_name = s3_bucket.name
         writer.store.upload_file = MagicMock()
         path = tmp_path / "orders.csv"
 
