@@ -179,6 +179,7 @@ def test_ohlc_worker_replaces_coin_prices_stored_a_day_early(
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("OHLC_TIMEFRAME", raising=False)
     monkeypatch.setattr(module.C, "CI", False)
+    monkeypatch.setattr(module.C, "TEST", False)
     monkeypatch.setenv("ALPACA", "test_alpaca_key")
     monkeypatch.setenv("ALPACA_SECRET", "test_alpaca_secret")
     today = pd.Timestamp.now("UTC").tz_localize(None).normalize()
