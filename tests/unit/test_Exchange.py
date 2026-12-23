@@ -1156,6 +1156,22 @@ class TestAlpacaUnfilledOrders:
         assert [order["id"] for order in orders] == ["a"]
         assert account.cancelled == []
 
+    @pytest.mark.parametrize("count", [1, 10, 50])
+    def test_waiting_leaves_room_below_the_request_limit(
+        self, alpaca: Any, fake_clock: list[float], count: int
+    ) -> None:
+        """Past 200 requests a minute Alpaca refuses all, cancellations included."""
+        ids = [f"order-{number}" for number in range(count)]
+        account = FakeAccount(
+            {id: {"status": "new"} for id in ids},
+            after_cancel={id: {"status": "canceled"} for id in ids},
+        )
+
+        with pytest.raises(UnfilledOrderError):
+            self.fill(alpaca, account)
+
+        assert account.reads / (fake_clock[0] / 60) <= 100
+
     def test_unconfirmed_cancellation_is_named(self, alpaca: Any) -> None:
         """An order that may still fill must not read as cancelled."""
         account = FakeAccount({"a": {"status": "pending_cancel"}})

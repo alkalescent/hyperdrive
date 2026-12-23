@@ -205,6 +205,7 @@ class AlpacaEx(CEX):
         ended: list[dict[str, Any]] = []
         deadline = monotonic() + timeout
         while pending and monotonic() < deadline:
+            pause = C.ORDER_POLL_DELAY * len(pending)
             for id in list(pending):
                 try:
                     order = self.get_order(id)
@@ -221,7 +222,7 @@ class AlpacaEx(CEX):
                 ended.append(order)
                 del pending[id]
             if pending:
-                sleep(C.ORDER_POLL_DELAY)
+                sleep(pause)
         return ended
 
     def make_request(
