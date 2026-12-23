@@ -2,6 +2,7 @@
 
 import importlib
 from contextlib import nullcontext
+from datetime import datetime
 from pathlib import Path
 from types import ModuleType
 from unittest.mock import MagicMock, patch
@@ -10,6 +11,7 @@ import pandas as pd
 import pytest
 
 from hyperdrive import Constants as C
+from hyperdrive.TimeMachine import TimeTraveller
 
 RECENT_SCRIPTS = [
     ("scripts.update_dividends", "update_poly_dividends", "save_dividends"),
@@ -206,6 +208,31 @@ def test_ohlc_worker_uses_timeframe_override(
 
     provider.save_ohlc.assert_called_once_with(symbol="AAPL", timeframe="1m", retries=1)
     assert counter.value == 1
+
+
+@pytest.mark.parametrize(
+    ("run_date", "last_trading_day"),
+    [
+        ("2026-06-22", "2026-06-18"),  # a Monday, after a holiday on Friday
+        ("2026-09-08", "2026-09-04"),  # a Tuesday, after a holiday on Monday
+    ],
+)
+def test_ohlc_window_reaches_past_a_long_weekend(
+    run_date: str, last_trading_day: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ask for a trading day on the first run after three days without one."""
+    module = load_script("scripts.update_ohlc")
+    monkeypatch.delenv("OHLC_TIMEFRAME", raising=False)
+    monkeypatch.setattr(module.C, "CI", False)
+    provider = MagicMock(provider="alpaca")
+
+    module._update_symbol(provider, "AAPL", "AAPL", 1, 1, Counter())
+
+    timeframe = provider.save_ohlc.call_args.kwargs["timeframe"]
+    started = datetime.fromisoformat(f"{run_date}T17:00:00+00:00")
+    with patch("hyperdrive.TimeMachine.datetime") as clock:
+        clock.now.side_effect = started.astimezone
+        assert last_trading_day in TimeTraveller().dates_in_range(timeframe)
 
 
 def write_stored_ohlc(key: str) -> None:
