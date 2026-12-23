@@ -290,6 +290,8 @@ def fake_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 
     def pass_time(seconds: float) -> None:
         now[0] += seconds
+        # A wait without an end would hang the run, since no real time passes.
+        assert now[0] < 3600, "still waiting after an hour"
 
     monkeypatch.setattr("hyperdrive.Exchange.monotonic", lambda: now[0])
     monkeypatch.setattr("hyperdrive.Exchange.sleep", pass_time)
@@ -964,19 +966,20 @@ class TestBinanceEdgeCases:
         mock_binance_client.create_test_order.assert_not_called()
 
 
+@pytest.mark.usefixtures("fake_clock")
 class TestAlpacaFillOrders:
     """Tests for AlpacaEx fill_orders with pending orders."""
 
-    def test_fill_orders_with_pending(
-        self, alpaca: Any, mock_alpaca_api: responses.RequestsMock
-    ) -> None:
-        """Test fill_orders adds pending orders to queue (line 52)."""
+    def test_orders_that_fill_at_once_are_not_read_again(self, alpaca: Any) -> None:
+        """The answer to the placement already holds the fill."""
+        alpaca.get_order = MagicMock(return_value={"status": "filled"})
 
         def mock_order_func(symbol: str, **kwargs: Any) -> dict[str, Any]:
             return {"id": f"order_{symbol}", "status": "filled", "symbol": symbol}
 
         orders = alpaca.fill_orders(["AAPL", "GOOG"], mock_order_func, side="buy")
         assert len(orders) == 2
+        alpaca.get_order.assert_not_called()
 
     def test_fill_orders_waits_for_pending(
         self, alpaca: Any, mock_alpaca_api: responses.RequestsMock
