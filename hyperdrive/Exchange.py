@@ -151,14 +151,18 @@ class AlpacaEx(CEX):
         ended += self.await_orders(pending, timeout)
 
         late = set(pending)
-        for id in late:
-            try:
-                self.cancel_order(id)
-            except (RuntimeError, requests.RequestException) as error:
-                # Alpaca refuses once the order has filled, and the read below
-                # then finds the fill.
-                print(f"Order {id} was not cancelled: {error}")
-        ended += self.await_orders(pending, C.ORDER_CANCEL_TIMEOUT)
+        to_cancel = set(pending)
+        deadline = monotonic() + C.ORDER_CANCEL_TIMEOUT
+        while pending and monotonic() < deadline:
+            for id in to_cancel & set(pending):
+                try:
+                    self.cancel_order(id)
+                    to_cancel.remove(id)
+                except (RuntimeError, requests.RequestException) as error:
+                    # Alpaca refuses once the order has filled, and the read below
+                    # then finds the fill. A request that was lost is sent again.
+                    print(f"Order {id} was not cancelled: {error}")
+            ended += self.await_orders(pending, C.ORDER_POLL_DELAY)
 
         orders = [*ended, *pending.values()]
         filled = [order for order in orders if order["status"] == "filled"]

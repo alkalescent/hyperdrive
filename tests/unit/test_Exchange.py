@@ -992,10 +992,13 @@ class FakeAccount:
         orders: Each order's fields as the broker reports them now.
         after_cancel: Fields an order takes on once its cancellation is asked for.
         refused: Orders whose cancellation the broker refuses.
+        lost_cancels: How many cancellation requests of an order fail before one
+            gets through.
         failed_reads: How many reads of an order fail before one succeeds.
         unplaceable: Symbol that the broker accepts no order for.
         placed: Orders that the broker accepted, in sequence.
         cancelled: Orders whose cancellation was requested, in sequence.
+        reads: How often the state of an order was asked for.
     """
 
     def __init__(
@@ -1003,6 +1006,7 @@ class FakeAccount:
         orders: dict[str, dict[str, str]],
         after_cancel: dict[str, dict[str, str]] | None = None,
         refused: tuple[str, ...] = (),
+        lost_cancels: dict[str, int] | None = None,
         failed_reads: dict[str, int] | None = None,
         unplaceable: str = "",
     ) -> None:
@@ -1010,10 +1014,12 @@ class FakeAccount:
         self.orders = orders
         self.after_cancel = after_cancel or {}
         self.refused = refused
+        self.lost_cancels = lost_cancels or {}
         self.failed_reads = failed_reads or {}
         self.unplaceable = unplaceable
         self.placed: list[str] = []
         self.cancelled: list[str] = []
+        self.reads = 0
 
     def place(self, symbol: str) -> dict[str, str]:
         """Accept an order, using the symbol as its ID."""
@@ -1024,6 +1030,7 @@ class FakeAccount:
 
     def get_order(self, id: str) -> dict[str, str]:
         """Report the order, unless a read is set to fail."""
+        self.reads += 1
         if self.failed_reads.get(id, 0) > 0:
             self.failed_reads[id] -= 1
             raise RuntimeError("502 Bad Gateway")
@@ -1032,6 +1039,9 @@ class FakeAccount:
     def cancel_order(self, id: str) -> None:
         """Apply a cancellation, and answer as the broker does."""
         self.cancelled.append(id)
+        if self.lost_cancels.get(id, 0) > 0:
+            self.lost_cancels[id] -= 1
+            raise RuntimeError("502 Bad Gateway")
         self.orders[id] = self.after_cancel.get(id, self.orders[id])
         if id in self.refused:
             raise RuntimeError("order is not cancelable")
@@ -1080,6 +1090,28 @@ class TestAlpacaUnfilledOrders:
 
         assert [order["id"] for order in error.value.orders] == ["a"]
         assert sorted(account.cancelled) == ["a", "b"]
+
+    def test_lost_cancellation_is_sent_again(self, alpaca: Any) -> None:
+        """An order that stays open can fill after the run has ended."""
+        account = FakeAccount(
+            {id: {"status": "new"} for id in "abc"},
+            after_cancel={
+                "a": {"status": "canceled"},
+                "b": {"status": "canceled"},
+                "c": {"status": "filled"},
+            },
+            refused=("c",),
+            lost_cancels={"a": 2},
+        )
+
+        with pytest.raises(
+            UnfilledOrderError, match="unfilled after 300s: a, b$"
+        ) as error:
+            self.fill(alpaca, account)
+
+        assert account.orders["a"]["status"] == "canceled"
+        assert sorted(account.cancelled) == ["a", "a", "a", "b", "c"]
+        assert [order["id"] for order in error.value.orders] == ["c"]
 
     @pytest.mark.parametrize("paper", [True, False])
     def test_orders_that_all_fill_late_are_returned(
@@ -1146,6 +1178,8 @@ class TestAlpacaUnfilledOrders:
             self.fill(alpaca, account)
 
         assert [order["filled_qty"] for order in error.value.orders] == ["2"]
+        # The broker took the request, so it is not sent again.
+        assert account.cancelled == ["a"]
 
     @pytest.mark.parametrize("paper", [True, False])
     def test_failed_placement_sees_the_earlier_orders_through(
