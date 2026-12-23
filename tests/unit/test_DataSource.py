@@ -1,7 +1,8 @@
 """Unit tests for DataSource module with mocked APIs.
 
 This test file mocks all external API calls to Polygon, Alpaca,
-Glassnode, and LaborStats for fast, deterministic, offline testing.
+LaborStats, Bitview, and the Bitcoin network for fast, deterministic, offline
+testing.
 """
 
 from collections.abc import Generator
@@ -10,11 +11,13 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pandas as pd
 import pytest
 import responses
 
 from hyperdrive import Constants as C
+from hyperdrive.Bitcoin import HeaderClient, HeaderError
 from hyperdrive.FileOps import FileReader
 
 # ============================================================
@@ -25,6 +28,22 @@ SAMPLE_SYMBOLS = pd.DataFrame(
     {
         C.SYMBOL: ["AAPL", "AMZN", "GOOGL", "META", "NFLX"],
         C.NAME: ["Apple", "Amazon", "Alphabet", "Meta", "Netflix"],
+    }
+)
+
+# Bitview's reply at 09:00 UTC on 2026-12-22, a day that is still going on, and
+# the chain's length at the end of the last finished days.
+BITVIEW_NOW = datetime(2026, 12, 22, 9, tzinfo=UTC).timestamp()
+SAMPLE_BITVIEW_SOPR = """date,sopr_24h,block_count_cumulative
+2009-01-03,,1
+2026-12-20,1.0240377,980995
+2026-12-21,0.93882245,981113
+2026-12-22,0.94315594,981150
+"""
+SAMPLE_LAST_DAYS = pd.DataFrame(
+    {
+        C.TIME: pd.to_datetime(["2026-12-20", "2026-12-21"]),
+        C.BLOCKS: [980_995, 981_113],
     }
 )
 
@@ -118,6 +137,16 @@ def nasdaq_ndx_payload(
         "status": {"rCode": 200},
     }
 
+
+# 144 blocks a day. Block 840,000, which halves the reward, is the last of the
+# 500th day, and the difficulty doubles for the last ten.
+SAMPLE_BITCOIN_DAYS = pd.DataFrame(
+    {
+        C.TIME: pd.date_range("2022-12-08", periods=600, freq="D"),
+        C.BLOCKS: [840_001 + 144 * day for day in range(-499, 101)],
+        C.BITS: [0x1800FFFF] * 590 + [0x177FFF80] * 10,
+    }
+)
 
 SAMPLE_S2F = pd.DataFrame(
     {
@@ -361,48 +390,81 @@ def labor_stats(
 
 
 @pytest.fixture
-def mock_glassnode_api(
-    mock_env_vars: None,
-) -> Generator[responses.RequestsMock, None, None]:
-    """Mock Glassnode API."""
-    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
-        base = "https://api.glassnode.com/v1"
+def bitcoin(mock_file_ops: dict[str, MagicMock]) -> Any:
+    """Create BitcoinData instance with made-up days and no network."""
+    from hyperdrive.DataSource import BitcoinData
 
-        # Mock S2F endpoint
-        rsps.add(
-            responses.GET,
-            f"{base}/metrics/indicators/stock_to_flow_ratio",
-            json=[{"t": 1609459200, "v": 50.0}] * 100,
-        )
-
-        # Mock difficulty ribbon
-        rsps.add(
-            responses.GET,
-            f"{base}/metrics/indicators/difficulty_ribbon",
-            json=[{"t": 1609459200, "o": dict.fromkeys(C.MAs, 100.0)}] * 100,
-        )
-
-        # Mock SOPR
-        rsps.add(
-            responses.GET,
-            f"{base}/metrics/indicators/sopr",
-            json=[{"t": 1609459200, "v": 1.0}] * 100,
-        )
-
-        yield rsps
+    source = BitcoinData()
+    source.reader = mock_file_ops["reader"]
+    source.reader.data_in_timeframe.side_effect = lambda df, col, tf: df
+    source.writer = mock_file_ops["writer"]
+    source.client = MagicMock()
+    source.client.get_days.side_effect = SAMPLE_BITCOIN_DAYS.copy
+    return source
 
 
 @pytest.fixture
-def glassnode(
-    mock_file_ops: dict[str, MagicMock], mock_glassnode_api: responses.RequestsMock
-) -> Any:
-    """Create Glassnode instance with mocked dependencies."""
-    from hyperdrive.DataSource import Glassnode
+def bitview(mock_file_ops: dict[str, MagicMock]) -> Generator[Any, None, None]:
+    """Create Bitview instance with nothing stored and the clock stopped."""
+    from hyperdrive.DataSource import Bitview
 
-    glass = Glassnode()
-    glass.reader = mock_file_ops["reader"]
-    glass.writer = mock_file_ops["writer"]
-    return glass
+    source = Bitview()
+    source.reader = mock_file_ops["reader"]
+    source.reader.load_csv.side_effect = lambda path: pd.DataFrame()
+    source.writer = mock_file_ops["writer"]
+    source.client = MagicMock()
+    source.client.get_days.side_effect = SAMPLE_LAST_DAYS.copy
+    with (
+        patch("hyperdrive.DataSource.time", return_value=BITVIEW_NOW),
+        patch("hyperdrive.DataSource.sleep"),
+    ):
+        yield source
+
+
+# These two belong to the Glassnode client that DataSource.py comments out.
+# @pytest.fixture
+# def mock_glassnode_api(
+#     mock_env_vars: None,
+# ) -> Generator[responses.RequestsMock, None, None]:
+#     """Mock Glassnode API."""
+#     with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+#         base = "https://api.glassnode.com/v1"
+#
+#         # Mock S2F endpoint
+#         rsps.add(
+#             responses.GET,
+#             f"{base}/metrics/indicators/stock_to_flow_ratio",
+#             json=[{"t": 1609459200, "v": 50.0}] * 100,
+#         )
+#
+#         # Mock difficulty ribbon
+#         rsps.add(
+#             responses.GET,
+#             f"{base}/metrics/indicators/difficulty_ribbon",
+#             json=[{"t": 1609459200, "o": dict.fromkeys(C.MAs, 100.0)}] * 100,
+#         )
+#
+#         # Mock SOPR
+#         rsps.add(
+#             responses.GET,
+#             f"{base}/metrics/indicators/sopr",
+#             json=[{"t": 1609459200, "v": 1.0}] * 100,
+#         )
+#
+#         yield rsps
+#
+#
+# @pytest.fixture
+# def glassnode(
+#     mock_file_ops: dict[str, MagicMock], mock_glassnode_api: responses.RequestsMock
+# ) -> Any:
+#     """Create Glassnode instance with mocked dependencies."""
+#     from hyperdrive.DataSource import Glassnode
+#
+#     glass = Glassnode()
+#     glass.reader = mock_file_ops["reader"]
+#     glass.writer = mock_file_ops["writer"]
+#     return glass
 
 
 # ============================================================
@@ -968,47 +1030,48 @@ class TestMarketDataSave:
         df = market_data.get_sopr()
         assert {C.TIME, C.SOPR}.issubset(df.columns)
 
-    def test_standardize_s2f_ratio(self, market_data: Any) -> None:
-        """Test S2F ratio standardization."""
-        raw = pd.DataFrame(
-            {
-                "t": pd.date_range("2020-01-01", periods=3, freq="D"),
-                "o.daysTillHalving": [100, 99, 98],
-                "o.ratio": [50.0, 51.0, 52.0],
-            }
-        )
-        result = market_data.standardize_s2f_ratio(raw)
-        assert C.TIME in result.columns
-
-    def test_standardize_diff_ribbon(self, market_data: Any) -> None:
-        """Test difficulty ribbon standardization."""
-        raw = pd.DataFrame(
-            {
-                "t": pd.date_range("2020-01-01", periods=3, freq="D"),
-                **{
-                    f"o.{ma.lower()}": [100.0] * 3
-                    for ma in [
-                        "ma9",
-                        "ma14",
-                        "ma25",
-                        "ma40",
-                        "ma60",
-                        "ma90",
-                        "ma128",
-                        "ma200",
-                    ]
-                },
-            }
-        )
-        result = market_data.standardize_diff_ribbon(raw)
-        assert C.TIME in result.columns
+    # These three belong to the Glassnode client that DataSource.py comments out.
+    # def test_standardize_s2f_ratio(self, market_data: Any) -> None:
+    #     """Test S2F ratio standardization."""
+    #     raw = pd.DataFrame(
+    #         {
+    #             "t": pd.date_range("2020-01-01", periods=3, freq="D"),
+    #             "o.daysTillHalving": [100, 99, 98],
+    #             "o.ratio": [50.0, 51.0, 52.0],
+    #         }
+    #     )
+    #     result = market_data.standardize_s2f_ratio(raw)
+    #     assert C.TIME in result.columns
+    #
+    # def test_standardize_diff_ribbon(self, market_data: Any) -> None:
+    #     """Test difficulty ribbon standardization."""
+    #     raw = pd.DataFrame(
+    #         {
+    #             "t": pd.date_range("2020-01-01", periods=3, freq="D"),
+    #             **{
+    #                 f"o.{ma.lower()}": [100.0] * 3
+    #                 for ma in [
+    #                     "ma9",
+    #                     "ma14",
+    #                     "ma25",
+    #                     "ma40",
+    #                     "ma60",
+    #                     "ma90",
+    #                     "ma128",
+    #                     "ma200",
+    #                 ]
+    #             },
+    #         }
+    #     )
+    #     result = market_data.standardize_diff_ribbon(raw)
+    #     assert C.TIME in result.columns
 
     def test_standardize_sopr(self, market_data: Any) -> None:
         """Test SOPR standardization."""
         raw = pd.DataFrame(
             {
-                "t": pd.date_range("2020-01-01", periods=3, freq="D"),
-                "v": [1.0, 1.1, 0.9],
+                "date": pd.date_range("2020-01-01", periods=3, freq="D"),
+                "sopr_24h": [1.0, 1.1, 0.9],
             }
         )
         result = market_data.standardize_sopr(raw)
@@ -1024,68 +1087,281 @@ class TestMarketDataSave:
         assert not df.empty
 
 
-class TestGlassnode:
-    """Unit tests for Glassnode class."""
+class TestBitcoinData:
+    """Unit tests for BitcoinData class."""
 
-    def test_init(self, glassnode: Any) -> None:
-        """Test Glassnode initialization."""
-        assert hasattr(glassnode, "base")
-        assert hasattr(glassnode, "version")
-        assert hasattr(glassnode, "token")
-        assert hasattr(glassnode, "provider")
+    def test_init(self) -> None:
+        """Test BitcoinData initialization, which contacts nobody."""
+        from hyperdrive.DataSource import BitcoinData
 
-    def test_make_request(
-        self, glassnode: Any, mock_glassnode_api: responses.RequestsMock
-    ) -> None:
-        """Test making API request."""
-        url = "https://api.glassnode.com/v1/metrics/indicators/stock_to_flow_ratio"
-        response = glassnode.make_request(url)
-        assert response.ok
+        source = BitcoinData()
+        assert source.provider == "bitcoin"
+        assert source.client.chain is None
 
-    def test_make_request_uses_request_timeout(self, glassnode: Any) -> None:
-        """Bound Glassnode requests so a stalled connection cannot hang the job."""
-        url = "https://api.glassnode.com/v1/metrics/indicators/stock_to_flow_ratio"
-        with (
-            patch("hyperdrive.DataSource.requests.get") as get,
-            patch("hyperdrive.DataSource.sleep"),
-        ):
-            glassnode.make_request(url)
+    def test_get_s2f_ratio(self, bitcoin: Any) -> None:
+        """Raise the stock over the flow of 365 days to the model's power."""
+        df = bitcoin.get_s2f_ratio()
+        assert list(df.columns) == [C.TIME, C.HALVING, C.RATIO]
+        # The first day has no year behind it before the 366th.
+        assert len(df) == len(SAMPLE_BITCOIN_DAYS) - 365
+        assert df[C.TIME].iloc[0] == SAMPLE_BITCOIN_DAYS[C.TIME].iloc[365]
 
+        # 100 days before the halving, every block of the year paid 6.25.
+        stock = 19_687_500 - 14_399 * 6.25 - 1_000_000
+        price = np.exp(-1.84) * (stock / (365 * 144 * 6.25)) ** 3.36
+        assert df[C.RATIO].iloc[-201] == pytest.approx(price)
+
+        # 100 days after it, 14,401 blocks of the year paid half of that.
+        stock = 19_687_500 + 14_401 * 3.125 - 1_000_000
+        flow = (365 * 144 - 14_401) * 6.25 + 14_401 * 3.125
+        price = np.exp(-1.84) * (stock / flow) ** 3.36
+        assert df[C.RATIO].iloc[-1] == pytest.approx(price)
+
+    def test_get_halving(self, bitcoin: Any) -> None:
+        """Count the days from the end of each day to the next halving's day."""
+        df = bitcoin.get_s2f_ratio()
+        waits = df.set_index(C.TIME)[C.HALVING]
+        assert waits["2024-01-11"] == 99
+        assert waits["2024-04-18"] == 1
+        assert waits["2024-04-19"] == 0
+        # The 195,600 blocks after the last day take 1,358.3 days at 144 a day.
+        assert waits["2024-07-29"] == 1358
+        assert waits["2024-04-20"] == 1458
+        assert (waits["2024-04-20":].diff().dropna() == -1).all()
+
+    def test_halving_pace(self, bitcoin: Any) -> None:
+        """Expect the next halving at the pace of the last 365 days."""
+        days = SAMPLE_BITCOIN_DAYS.copy()
+        days.loc[days.index[-1], C.BLOCKS] += 2 * 365
+        bitcoin.client.get_days.side_effect = days.copy
+        # The 194,870 blocks left take 1,334.7 days at 146 a day.
+        assert bitcoin.get_s2f_ratio()[C.HALVING].iloc[-1] == 1334
+
+    def test_halving_eve(self, bitcoin: Any) -> None:
+        """Count a day that ends one block short of the halving as the eve."""
+        days = SAMPLE_BITCOIN_DAYS.copy()
+        days[C.BLOCKS] -= 1
+        bitcoin.client.get_days.side_effect = days.copy
+        waits = bitcoin.get_s2f_ratio().set_index(C.TIME)[C.HALVING]
+        assert waits["2024-04-20"] == 0
+        assert waits["2024-04-21"] == 1457
+
+    def test_get_diff_ribbon(self, bitcoin: Any) -> None:
+        """Average the difficulty of the days up to each one."""
+        df = bitcoin.get_diff_ribbon()
+        assert list(df.columns) == [C.TIME, *C.MAs]
+        # The longest average has no value before the 200th day.
+        assert len(df) == len(SAMPLE_BITCOIN_DAYS) - 199
+        assert df[C.TIME].iloc[0] == SAMPLE_BITCOIN_DAYS[C.TIME].iloc[199]
+
+        # The difficulty doubles for the last ten days. A block takes 2 ** 32
+        # hashes for each unit of it.
+        difficulty = 2.0**40 * 2**32
+        last = df.iloc[-1]
+        assert last["MA9"] == 2 * difficulty
+        assert last["MA14"] == pytest.approx(difficulty * (4 + 10 * 2) / 14)
+        assert last["MA200"] == pytest.approx(difficulty * (190 + 10 * 2) / 200)
+        assert (df[C.MAs].iloc[0] == difficulty).all()
+
+    def test_timeframe(self, bitcoin: Any, mock_file_ops: dict[str, MagicMock]) -> None:
+        """Leave the choice of rows to the reader."""
+        for get_metric in (bitcoin.get_s2f_ratio, bitcoin.get_diff_ribbon):
+            get_metric(timeframe="1m")
+            args = mock_file_ops["reader"].data_in_timeframe.call_args.args
+            assert args[1:] == (C.TIME, "1m")
+
+    def test_retry(self, bitcoin: Any) -> None:
+        """Ask the network again after a failure, then give up."""
+        with patch("hyperdrive.DataSource.sleep"):
+            bitcoin.client.get_days.side_effect = [
+                HeaderError("too old"),
+                SAMPLE_BITCOIN_DAYS.copy(),
+            ]
+            assert not bitcoin.get_s2f_ratio().empty
+            bitcoin.client.get_days.side_effect = HeaderError("too old")
+            with pytest.raises(HeaderError, match="too old"):
+                bitcoin.get_diff_ribbon(retries=1)
+
+    def test_earlier_name(self) -> None:
+        """Answer the scripts that ask for Glassnode, without a login."""
+        from hyperdrive.DataSource import BitcoinData, Bitview, Glassnode
+
+        with patch("hyperdrive.Bitcoin.socket.create_connection") as connect:
+            glass = Glassnode(use_cookies=True)
+        connect.assert_not_called()
+        assert isinstance(glass, BitcoinData)
+        assert type(glass).get_s2f_ratio is BitcoinData.get_s2f_ratio
+        assert type(glass).get_diff_ribbon is BitcoinData.get_diff_ribbon
+        assert glass.bitview.client is glass.client
+        with patch.object(Bitview, "get_sopr", return_value=SAMPLE_SOPR) as get_sopr:
+            assert glass.get_sopr(timeframe="1m", retries=1) is SAMPLE_SOPR
+        get_sopr.assert_called_once_with(timeframe="1m", retries=1)
+
+
+class TestBitview:
+    """Unit tests for Bitview class."""
+
+    url = "https://bitview.space/api/series/bulk"
+
+    def test_init(self) -> None:
+        """Share the headers of another source, or bring its own."""
+        from hyperdrive.DataSource import Bitview
+
+        client = HeaderClient()
+        assert Bitview(client).client is client
+        assert isinstance(Bitview().client, HeaderClient)
+
+    @responses.activate
+    def test_get_sopr(self, bitview: Any) -> None:
+        """Keep the finished days that have a value."""
+        series = "date,sopr_24h,block_count_cumulative"
+        query = {"series": series, "index": "day1", "format": "csv"}
+        match = [responses.matchers.query_param_matcher(query)]
+        responses.get(self.url, SAMPLE_BITVIEW_SOPR, match=match)
+        df = bitview.get_sopr(timeframe="1m")
+        assert df.set_index(C.TIME)[C.SOPR].to_dict() == {
+            pd.Timestamp("2026-12-20"): 1.0240377,
+            pd.Timestamp("2026-12-21"): 0.93882245,
+        }
+        assert bitview.reader.data_in_timeframe.call_args.args[1:] == (C.TIME, "1m")
+
+    def test_get_sopr_uses_request_timeout(self, bitview: Any) -> None:
+        """Bound the request so a stalled connection cannot hang the job."""
+        with patch("hyperdrive.DataSource.requests.get") as get:
+            get.return_value = MagicMock(ok=True, text=SAMPLE_BITVIEW_SOPR)
+            bitview.get_sopr()
         assert get.call_args.kwargs["timeout"] == C.API_TIMEOUT
 
-    def test_get_s2f_ratio(
-        self,
-        glassnode: Any,
-        mock_glassnode_api: responses.RequestsMock,
-        mock_file_ops: dict[str, MagicMock],
-    ) -> None:
-        """Test getting S2F ratio from Glassnode API."""
-        mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
-        df = glassnode.get_s2f_ratio(timeframe="1y")
-        # Returns data from the mock
-        assert isinstance(df, pd.DataFrame)
+    @responses.activate
+    @pytest.mark.parametrize("blocks", [981_107, 981_114])
+    def test_midnight(self, bitview: Any, blocks: int) -> None:
+        """Take a day whose last blocks the two sides still count apart."""
+        last_day = f"2026-12-21,0.94,{blocks}\n"
+        responses.get(self.url, f"date,sopr_24h,block_count_cumulative\n{last_day}")
+        assert bitview.get_sopr()[C.SOPR].tolist() == [0.94]
 
-    def test_get_diff_ribbon(
-        self,
-        glassnode: Any,
-        mock_glassnode_api: responses.RequestsMock,
-        mock_file_ops: dict[str, MagicMock],
-    ) -> None:
-        """Test getting difficulty ribbon from Glassnode API."""
-        mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
-        df = glassnode.get_diff_ribbon(timeframe="1y")
-        assert isinstance(df, pd.DataFrame)
+    @responses.activate
+    @pytest.mark.parametrize(
+        ("last_day", "counted"),
+        [
+            ("2026-12-21,0.95,981106\n", 981_106),
+            ("2026-12-21,,981113\n", 0),
+            ("", 0),
+        ],
+    )
+    def test_behind(self, bitview: Any, last_day: str, counted: int) -> None:
+        """Refuse a last finished day that lacks blocks, its value, or its row."""
+        row = "2026-12-21,0.93882245,981113\n"
+        responses.get(self.url, SAMPLE_BITVIEW_SOPR.replace(row, last_day))
+        message = f"Bitview has {counted} of the 981113 blocks up to 2026-12-21"
+        with pytest.raises(Exception, match=message):
+            bitview.get_sopr()
 
-    def test_get_sopr(
-        self,
-        glassnode: Any,
-        mock_glassnode_api: responses.RequestsMock,
-        mock_file_ops: dict[str, MagicMock],
+    @responses.activate
+    def test_retry(self, bitview: Any) -> None:
+        """Ask ten times in nine minutes, also for a caller that wants one try."""
+        for _ in range(9):
+            responses.get(self.url, status=503)
+        responses.get(self.url, SAMPLE_BITVIEW_SOPR)
+        with patch("hyperdrive.DataSource.sleep") as sleep:
+            assert len(bitview.get_sopr(retries=1)) == 2
+        assert [call.args for call in sleep.call_args_list] == [(60,)] * 9
+
+    @responses.activate
+    def test_stored_rows_stand_in(
+        self, bitview: Any, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Test getting SOPR from Glassnode API."""
-        mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
-        df = glassnode.get_sopr(timeframe="1y")
-        assert isinstance(df, pd.DataFrame)
+        """Use the rows of an earlier run today when the site is down."""
+        responses.get(self.url, status=503)
+        stored = pd.DataFrame(
+            {C.TIME: ["2026-12-20", "2026-12-21"], C.SOPR: [1.02, 0.94]}
+        )
+        bitview.reader.load_csv.side_effect = lambda path: stored.copy()
+        df = bitview.get_sopr(timeframe="1m", retries=1)
+        pd.testing.assert_frame_equal(df, stored)
+        assert bitview.reader.data_in_timeframe.call_args.args[1:] == (C.TIME, "1m")
+        assert "503" in caplog.text
+
+    @responses.activate
+    @pytest.mark.parametrize(
+        "stored",
+        [
+            pd.DataFrame(),
+            pd.DataFrame({C.TIME: ["2026-12-19", "2026-12-20"], C.SOPR: [1.0, 1.02]}),
+        ],
+    )
+    def test_no_old_rows(self, bitview: Any, stored: pd.DataFrame) -> None:
+        """Fail rather than pass rows from before yesterday off as current."""
+        responses.get(self.url, status=503)
+        bitview.reader.load_csv.side_effect = lambda path: stored.copy()
+        with pytest.raises(Exception, match="Invalid response from Bitview"):
+            bitview.get_sopr(retries=1)
+        assert len(responses.calls) == 10
+
+
+# These belong to the Glassnode client that DataSource.py comments out.
+# class TestGlassnode:
+#     """Unit tests for Glassnode class."""
+#
+#     def test_init(self, glassnode: Any) -> None:
+#         """Test Glassnode initialization."""
+#         assert hasattr(glassnode, "base")
+#         assert hasattr(glassnode, "version")
+#         assert hasattr(glassnode, "token")
+#         assert hasattr(glassnode, "provider")
+#
+#     def test_make_request(
+#         self, glassnode: Any, mock_glassnode_api: responses.RequestsMock
+#     ) -> None:
+#         """Test making API request."""
+#         url = "https://api.glassnode.com/v1/metrics/indicators/stock_to_flow_ratio"
+#         response = glassnode.make_request(url)
+#         assert response.ok
+#
+#     def test_make_request_uses_request_timeout(self, glassnode: Any) -> None:
+#         """Bound Glassnode requests so a stalled connection cannot hang the job."""
+#         url = "https://api.glassnode.com/v1/metrics/indicators/stock_to_flow_ratio"
+#         with (
+#             patch("hyperdrive.DataSource.requests.get") as get,
+#             patch("hyperdrive.DataSource.sleep"),
+#         ):
+#             glassnode.make_request(url)
+#
+#         assert get.call_args.kwargs["timeout"] == C.API_TIMEOUT
+#
+#     def test_get_s2f_ratio(
+#         self,
+#         glassnode: Any,
+#         mock_glassnode_api: responses.RequestsMock,
+#         mock_file_ops: dict[str, MagicMock],
+#     ) -> None:
+#         """Test getting S2F ratio from Glassnode API."""
+#         mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
+#         df = glassnode.get_s2f_ratio(timeframe="1y")
+#         # Returns data from the mock
+#         assert isinstance(df, pd.DataFrame)
+#
+#     def test_get_diff_ribbon(
+#         self,
+#         glassnode: Any,
+#         mock_glassnode_api: responses.RequestsMock,
+#         mock_file_ops: dict[str, MagicMock],
+#     ) -> None:
+#         """Test getting difficulty ribbon from Glassnode API."""
+#         mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
+#         df = glassnode.get_diff_ribbon(timeframe="1y")
+#         assert isinstance(df, pd.DataFrame)
+#
+#     def test_get_sopr(
+#         self,
+#         glassnode: Any,
+#         mock_glassnode_api: responses.RequestsMock,
+#         mock_file_ops: dict[str, MagicMock],
+#     ) -> None:
+#         """Test getting SOPR from Glassnode API."""
+#         mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
+#         df = glassnode.get_sopr(timeframe="1y")
+#         assert isinstance(df, pd.DataFrame)
 
 
 class TestPolygonIntraday:
@@ -1678,8 +1954,8 @@ class TestStandardizeSoprPath:
 
         raw = pd.DataFrame(
             {
-                "t": pd.date_range("2020-01-01", periods=3, freq="D"),
-                "v": [1.0, 1.1, 0.9],
+                "date": pd.date_range("2020-01-01", periods=3, freq="D"),
+                "sopr_24h": [1.0, 1.1, 0.9],
             }
         )
         market_data.standardize_sopr(raw)
