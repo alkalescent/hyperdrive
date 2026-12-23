@@ -1,14 +1,26 @@
 """Tests for the Workflow module."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import yaml
 
 from hyperdrive.Workflow import Flow
 
 flow = Flow()
 now = datetime.now(UTC)
+
+
+@pytest.mark.parametrize("name", ["optimize", "predict"])
+def test_runs_with_an_order_step_never_overlap(name: str) -> None:
+    """A late or manual run waits for the one in progress, and cancels nothing."""
+    workflow = yaml.safe_load(Path(f".github/workflows/{name}.yml").read_text())
+    assert workflow["concurrency"] == {
+        "group": "${{ github.workflow }}",
+        "cancel-in-progress": False,
+    }
 
 
 class TestWorkFlow:

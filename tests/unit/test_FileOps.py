@@ -667,6 +667,37 @@ class TestFileReader:
         # Should contain data from both old and new
         assert len(result) >= len(new_data)
 
+    def test_update_df_returns_rows_in_date_order(
+        self, reader: FileReader, tmp_path: Path
+    ) -> None:
+        """Test new rows go before stored ones that are later, such as forecasts."""
+        path = tmp_path / "s2f.csv"
+        stored = {"2026-12-20": 55.1, "2026-12-21": 55.2, "2030-01-01": 120.0}
+        rows = "".join(f"{day},{ratio}\n" for day, ratio in stored.items())
+        path.write_text(f"{C.TIME},{C.RATIO}\n{rows}")
+        new = pd.DataFrame(
+            {C.TIME: ["2026-12-21", "2026-12-22"], C.RATIO: [56.2, 56.3]}
+        )
+
+        merged = reader.update_df(str(path), new, C.TIME, C.DATE_FMT)
+
+        days = ["2026-12-20", "2026-12-21", "2026-12-22", "2030-01-01"]
+        expected = pd.DataFrame({C.TIME: days, C.RATIO: [55.1, 56.2, 56.3, 120.0]})
+        pd.testing.assert_frame_equal(merged, expected)
+
+    def test_update_df_keeps_the_order_within_a_date(
+        self, reader: FileReader, tmp_path: Path
+    ) -> None:
+        """Test two dividends of one day do not change places from run to run."""
+        path = tmp_path / "AAPL.csv"
+        days = pd.date_range("2016-01-01", periods=30, freq="QS").repeat(2)
+        pd.DataFrame({C.EX: days, C.DIV: range(60)}).to_csv(path, index=False)
+        new = pd.DataFrame({C.EX: ["2026-12-22"], C.DIV: [60]})
+
+        merged = reader.update_df(str(path), new, C.EX, C.DATE_FMT)
+
+        assert merged[C.DIV].tolist() == list(range(61))
+
     def test_update_df_empty_old(
         self, reader: FileReader, writer: FileWriter, tmp_path: Path
     ) -> None:
@@ -787,6 +818,24 @@ class TestFileReader:
 
         result = reader.data_in_timeframe(df, "date", "max")
         assert len(result) == 30
+
+    def test_data_in_timeframe_at_a_clock_change(self, reader: FileReader) -> None:
+        """Test UTC times that New York skips or repeats come back unchanged."""
+        times = ["2026-03-08 02:30", "2026-11-01 01:30"]
+        result = reader.data_in_timeframe(pd.DataFrame({C.TIME: times}), C.TIME)
+        assert result[C.TIME].tolist() == [pd.Timestamp(time) for time in times]
+
+    def test_data_in_timeframe_across_a_clock_change(
+        self, reader: FileReader, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a window that reaches into summer time starts an hour later."""
+        now = pd.Timestamp("2027-01-14 23:30", tz=C.TZ).to_pydatetime()
+        clock = MagicMock(now=MagicMock(return_value=now))
+        monkeypatch.setattr("hyperdrive.FileOps.datetime", clock)
+        days = pd.DataFrame({C.TIME: ["2026-10-16", "2026-10-17"]})
+        # 90 days before that winter evening it was 00:30 in New York.
+        result = reader.data_in_timeframe(days, C.TIME, "3m")
+        assert result[C.TIME].tolist() == [pd.Timestamp("2026-10-17")]
 
     def test_load_pickle(
         self, reader: FileReader, writer: FileWriter, tmp_path: Path

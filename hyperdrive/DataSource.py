@@ -210,15 +210,22 @@ class MarketData:
             **kwargs: Must include 'symbol'. Other args passed to get_dividends.
 
         Returns:
-            Path to saved file, or None if save failed.
+            Path to saved file, or None if nothing was saved.
         """
-        symbol = kwargs["symbol"]
-        filename = self.finder.get_dividends_path(symbol, self.provider)
+        filename = self.finder.get_dividends_path(kwargs["symbol"], self.provider)
+        return self._save_events(filename, self.get_dividends, **kwargs)
+
+    def _save_events(
+        self, filename: str, fetch: Callable[..., pd.DataFrame], **kwargs: Any
+    ) -> str | None:
+        """Merge fetched dividends or splits into the stored file of a symbol."""
         if os.path.exists(filename):
             os.remove(filename)
-        df = self.reader.update_df(
-            filename, self.get_dividends(**kwargs), C.EX, C.DATE_FMT, missing_ok=False
-        )
+        fetched = fetch(**kwargs)
+        # Most symbols have none in a short window, so their file is up to date.
+        if fetched.empty:
+            return None
+        df = self.reader.update_df(filename, fetched, C.EX, C.DATE_FMT)
         self.writer.update_csv(filename, df)
         if os.path.exists(filename):
             return filename
@@ -268,19 +275,10 @@ class MarketData:
             **kwargs: Must include 'symbol'. Other args passed to get_splits.
 
         Returns:
-            Path to saved file, or None if save failed.
+            Path to saved file, or None if nothing was saved.
         """
-        symbol = kwargs["symbol"]
-        filename = self.finder.get_splits_path(symbol, self.provider)
-        if os.path.exists(filename):
-            os.remove(filename)
-        df = self.reader.update_df(
-            filename, self.get_splits(**kwargs), C.EX, C.DATE_FMT, missing_ok=False
-        )
-        self.writer.update_csv(filename, df)
-        if os.path.exists(filename):
-            return filename
-        return None
+        filename = self.finder.get_splits_path(kwargs["symbol"], self.provider)
+        return self._save_events(filename, self.get_splits, **kwargs)
 
     def standardize_ohlc(
         self, symbol: str, df: pd.DataFrame, filename: str | None = None
@@ -364,7 +362,7 @@ class MarketData:
         timeframe: str = "max",
         extra_hrs: bool = False,
         **kwargs: Any,
-    ) -> Generator[pd.DataFrame, None, None] | None:
+    ) -> Generator[pd.DataFrame, None, None]:
         """Get cached intraday data for a symbol.
 
         Args:
@@ -397,20 +395,21 @@ class MarketData:
             List of paths to saved files.
         """
         symbol = kwargs["symbol"]
-        dfs = self.get_intraday(**kwargs)
         filenames = []
 
-        if dfs:
-            for df in dfs:
-                date = df[C.TIME].iloc[0].strftime(C.DATE_FMT)
-                filename = self.finder.get_intraday_path(symbol, date, self.provider)
-                if os.path.exists(filename):
-                    os.remove(filename)
-                save_fmt = f"{C.DATE_FMT} {C.TIME_FMT}"
-                df = self.reader.update_df(filename, df, C.TIME, save_fmt)
-                self.writer.update_csv(filename, df)
-                if os.path.exists(filename):
-                    filenames.append(filename)
+        for df in self.get_intraday(**kwargs):
+            if df.empty:
+                # Without a bar there is no date to name the file after.
+                continue
+            date = df[C.TIME].iloc[0].strftime(C.DATE_FMT)
+            filename = self.finder.get_intraday_path(symbol, date, self.provider)
+            if os.path.exists(filename):
+                os.remove(filename)
+            save_fmt = f"{C.DATE_FMT} {C.TIME_FMT}"
+            df = self.reader.update_df(filename, df, C.TIME, save_fmt)
+            self.writer.update_csv(filename, df)
+            if os.path.exists(filename):
+                filenames.append(filename)
         return filenames
 
     def get_unemployment_rate(
@@ -1012,8 +1011,10 @@ class AlpacaData(MarketData):
                 "n": "trades",
             }
             df = df.rename(columns=columns)
+            # The day of a coin starts at midnight UTC, that of a stock in New York.
+            zone = "UTC" if is_crypto else C.TZ
             df["date"] = (
-                pd.to_datetime(df["date"]).dt.tz_convert(C.TZ).dt.tz_localize(None)
+                pd.to_datetime(df["date"]).dt.tz_convert(zone).dt.tz_localize(None)
             )
             storage_symbol = C.ALPC_TO_POLY_CRYPTO.get(symbol, symbol)
             df = self.standardize_ohlc(storage_symbol, df)
@@ -1220,7 +1221,7 @@ class Polygon(MarketData):
         timeframe: str = "max",
         extra_hrs: bool = False,
         **kwargs: Any,
-    ) -> Generator[pd.DataFrame, None, None] | None:
+    ) -> Generator[pd.DataFrame, None, None]:
         """Fetch intraday data from Polygon API.
 
         Args:
@@ -1228,45 +1229,39 @@ class Polygon(MarketData):
             min: Minute interval for data (default: 1).
             timeframe: Time range for data (default: "max").
             extra_hrs: Include extended hours data (default: False).
-            **kwargs: Additional arguments.
-            **kwargs: Must include 'symbol'. Optional 'min', 'timeframe', 'extra_hrs'.
+            **kwargs: Options for try_again, which requests each date.
 
         Returns:
-            Generator yielding DataFrames with intraday OHLC data.
+            Generator yielding DataFrames with intraday OHLC data. It raises
+            when a date still fails after its retries.
         """
 
-        def _get_intraday(
-            symbol: str,
-            min: int = 1,  # noqa: A002
-            timeframe: str = "max",
-            extra_hrs: bool = True,
-        ) -> Generator[pd.DataFrame, None, None]:
+        def _get_aggs(date: str) -> Any:
+            self.obey_free_limit(C.POLY_FREE_DELAY)
+            try:
+                return self.client.get_aggs(
+                    symbol,
+                    min,
+                    "minute",
+                    from_=date,
+                    to=date,
+                    adjusted=True,
+                    limit=C.POLY_MAX_AGGS_LIMIT,
+                )
+            finally:
+                self.log_api_call_time()
+
+        def _get_intraday() -> Generator[pd.DataFrame, None, None]:
             is_crypto = symbol.find("X%3A") == 0
             dates = self.traveller.dates_in_range(timeframe)
             if dates == []:
                 raise Exception(f"No dates in timeframe: {timeframe}.")
 
-            for _, date in enumerate(dates):
-                self.obey_free_limit(C.POLY_FREE_DELAY)
-                try:
-                    response = self.client.get_aggs(
-                        symbol,
-                        min,
-                        "minute",
-                        from_=date,
-                        to=date,
-                        adjusted=True,
-                        limit=C.POLY_MAX_AGGS_LIMIT,
-                    )
-                except (
-                    Exception
-                ):  # NoResultsError may not be available in all polygon versions
-                    # Weekends and holidays have no bars. Skip the date rather
-                    # than break the loop over the rest of the timeframe.
-                    continue
-                finally:
-                    self.log_api_call_time()
-                # get_aggs returns [] for a day without bars instead of raising
+            for date in dates:
+                # Retry here. Calling _get_intraday only builds the generator,
+                # so a retry around it would never see a failed request.
+                response = self.try_again(func=_get_aggs, date=date, **kwargs)
+                # get_aggs returns [] for a day without bars, such as a holiday
                 if not response:
                     continue
 
@@ -1291,14 +1286,7 @@ class Polygon(MarketData):
                 df = df[df[C.TIME].dt.strftime(C.DATE_FMT) == date]
                 yield df
 
-        return self.try_again(
-            func=_get_intraday,
-            symbol=symbol,
-            min=min,
-            timeframe=timeframe,
-            extra_hrs=extra_hrs,
-            **kwargs,
-        )
+        return _get_intraday()
 
 
 class LaborStats(MarketData):

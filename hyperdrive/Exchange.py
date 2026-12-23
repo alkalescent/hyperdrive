@@ -20,6 +20,25 @@ from . import Constants as C
 load_dotenv(find_dotenv("config.env"))
 
 
+class UnfilledOrderError(TimeoutError):
+    """Raised when an order does not fill in full or cannot be placed after others.
+
+    Attributes:
+        orders: Orders that did fill, in full or in part. The broker holds these
+            positions, so the caller has to record them.
+    """
+
+    def __init__(self, message: str, orders: list[dict[str, Any]]) -> None:
+        """Keep the orders that filled with the message.
+
+        Args:
+            message: What happened to the other orders, by ID.
+            orders: Orders that filled in full or in part.
+        """
+        super().__init__(message)
+        self.orders = orders
+
+
 class CEX:
     """Base class for centralized exchange clients.
 
@@ -85,10 +104,15 @@ class AlpacaEx(CEX):
 
         Waiting is bounded, and any order still open at the deadline is
         cancelled on either account, since a resting order reserves buying
-        power until it is withdrawn. The live account then fails the call, so
-        the broker never holds positions the caller did not record. The paper
-        account reports the cancellations and returns whatever filled, since
-        orders not filling outside market hours is expected there.
+        power until it is withdrawn. The live account then fails the call, and
+        the error carries the orders that did fill, so the caller can record
+        them. The paper account reports the cancellations and returns whatever
+        filled, since orders not filling outside market hours is expected there.
+
+        When an order cannot be placed, no further one is. The orders before it
+        are awaited in the same way, and then the call fails on either account.
+        The error names the symbol, since Alpaca can take an order although the
+        request for it fails. Such an order has no ID here and is not awaited.
 
         Args:
             symbols: Symbols to trade.
@@ -96,45 +120,121 @@ class AlpacaEx(CEX):
             **kwargs: Additional arguments for the order function.
 
         Returns:
-            List of completed order responses.
+            Orders that filled in full. One that ended without any fill, such as
+            a rejected order, is left out.
 
         Raises:
-            TimeoutError: If a live order is still open at the deadline.
+            UnfilledOrderError: If a live order filled only in part, or was still
+                open at the deadline and did not fill before its cancellation. On
+                either account, if an order could not be placed after others were.
         """
-        pending_orders: set[str] = set()
-        completed_orders: list[dict[str, Any]] = []
+        ended: list[dict[str, Any]] = []
+        pending: dict[str, dict[str, Any]] = {}
+        failure: Exception | None = None
+        unplaced = ""
         for symbol in symbols:
-            order = func(symbol, **kwargs)
+            try:
+                order = func(symbol, **kwargs)
+                # Logged at once, so the order can be found if the run stops here.
+                print(f"Order {order['id']} placed", flush=True)
+            except Exception as error:
+                error.add_note(
+                    f"The order for {symbol} may still fill, unless Alpaca refused it."
+                )
+                if not (ended or pending):
+                    raise
+                # The orders before this one stand at the broker, so they are seen
+                # through before the call fails.
+                failure, unplaced = error, symbol
+                break
             if order["status"] == "filled":
-                completed_orders.append(order)
+                ended.append(order)
             else:
-                pending_orders.add(order["id"])
+                pending[order["id"]] = order
 
         timeout = C.ORDER_FILL_TEST_TIMEOUT if self.paper else C.ORDER_FILL_TIMEOUT
-        deadline = monotonic() + timeout
-        while pending_orders and monotonic() < deadline:
-            for id in list(pending_orders):
-                order = self.get_order(id)
-                if order["status"] == "filled":
-                    completed_orders.append(order)
-                    pending_orders.discard(id)
-                elif order["status"] in C.DEAD_ORDER_STATES:
-                    # Finished at the broker and will never fill.
-                    print(f"Order {id} ended as {order['status']}")
-                    pending_orders.discard(id)
-            if pending_orders:
-                sleep(C.ORDER_POLL_DELAY)
+        ended += self.await_orders(pending, timeout)
 
-        if pending_orders:
-            unfilled = ", ".join(sorted(pending_orders))
-            for id in pending_orders:
-                self.cancel_order(id)
-            if not self.paper:
-                raise TimeoutError(
-                    f"Cancelled orders unfilled after {timeout}s: {unfilled}"
-                )
-            print(f"Cancelled orders unfilled after {timeout}s: {unfilled}")
-        return completed_orders
+        late = set(pending)
+        to_cancel = set(pending)
+        deadline = monotonic() + C.ORDER_CANCEL_TIMEOUT
+        time_is_up = False
+        while pending and not time_is_up:
+            # A round lasts longer the more orders are open. The last one starts when
+            # the time is up, so it comes after a minute of refused requests.
+            time_is_up = monotonic() >= deadline
+            for id in to_cancel & set(pending):
+                try:
+                    self.cancel_order(id)
+                    to_cancel.remove(id)
+                except (RuntimeError, requests.RequestException) as error:
+                    # Alpaca refuses once the order has filled, and the read below
+                    # then finds the fill. A request that was lost is sent again.
+                    print(f"Order {id} was not cancelled: {error}")
+            ended += self.await_orders(pending, C.ORDER_POLL_DELAY)
+
+        orders = [*ended, *pending.values()]
+        filled = [order for order in orders if order["status"] == "filled"]
+        partial = [
+            order
+            for order in orders
+            if order["status"] != "filled" and float(order.get("filled_qty") or 0) > 0
+        ]
+        problems = {
+            f"Placing {unplaced} failed after": {
+                order["id"] for order in orders if failure
+            },
+            f"Cancelled orders unfilled after {timeout}s": late
+            - {order["id"] for order in filled},
+            "cancellation not confirmed": set(pending),
+            "filled in part": {order["id"] for order in partial},
+        }
+        message = "; ".join(
+            f"{problem}: {', '.join(sorted(ids))}"
+            for problem, ids in problems.items()
+            if ids
+        )
+        if failure or (message and not self.paper):
+            raise UnfilledOrderError(message, filled + partial) from failure
+        if message:
+            print(message)
+        return filled
+
+    def await_orders(
+        self, pending: dict[str, dict[str, Any]], timeout: float
+    ) -> list[dict[str, Any]]:
+        """Poll open orders until all of them ended or the time is up.
+
+        Args:
+            pending: The last read of each open order by its ID. Each one that
+                ends is removed.
+            timeout: Seconds to wait.
+
+        Returns:
+            Orders that ended, whether or not they filled.
+        """
+        ended: list[dict[str, Any]] = []
+        deadline = monotonic() + timeout
+        while pending and monotonic() < deadline:
+            pause = C.ORDER_POLL_DELAY * len(pending)
+            for id in list(pending):
+                try:
+                    order = self.get_order(id)
+                except (RuntimeError, requests.RequestException) as error:
+                    # The order stands at the broker, so keep polling it.
+                    print(f"Order {id} could not be read: {error}")
+                    continue
+                if order["status"] in C.DEAD_ORDER_STATES:
+                    # Finished at the broker and will not fill any further.
+                    print(f"Order {id} ended as {order['status']}")
+                elif order["status"] != "filled":
+                    pending[id] = order
+                    continue
+                ended.append(order)
+                del pending[id]
+            if pending:
+                sleep(pause)
+        return ended
 
     def make_request(
         self,
@@ -499,6 +599,46 @@ class Kraken(CEX):
         order["order_id"] = order_id
         return order
 
+    def await_order(self, order_id: str) -> dict[str, Any]:
+        """Wait for an order to end and return it in the standardized format.
+
+        A market order can still be pending right after it is placed. One that
+        is open when the time is up is returned as it stands, so the caller can
+        record it either way.
+
+        Args:
+            order_id: Transaction ID of the order.
+
+        Returns:
+            Standardized order data.
+
+        Raises:
+            TimeoutError: If the order or its trades could not be read when the time
+                was up. What an earlier read showed may no longer be true.
+        """
+        order: dict[str, Any] = {}
+        deadline = monotonic() + C.ORDER_FILL_TIMEOUT
+        while True:
+            time_is_up = monotonic() >= deadline
+            try:
+                # Kraken gives back one call in each pause, so an order that has
+                # ended is not read again while its trades are missing.
+                if order.get("status") not in C.KRAKEN_ENDED_STATES:
+                    order = self.get_order(order_id)
+                if time_is_up or order["status"] in C.KRAKEN_ENDED_STATES:
+                    trades = self.get_trades(order.get("trades") or [])
+                    break
+            except Exception as error:
+                # The order stands at the exchange, so keep asking for it.
+                print(f"Order {order_id} could not be read: {error}")
+                if time_is_up:
+                    raise TimeoutError(f"Order {order_id} could not be read") from error
+            sleep(C.KRAKEN_POLL_DELAY)
+
+        if order["status"] not in C.KRAKEN_ENDED_STATES:
+            print(f"Order {order_id} has not ended after {C.ORDER_FILL_TIMEOUT}s")
+        return self.standardize_order(order, trades)
+
     def get_trades(self, trade_ids: list[str]) -> list[dict[str, Any]]:
         """Get trade details for multiple trade IDs.
 
@@ -517,11 +657,12 @@ class Kraken(CEX):
             endpoint,
         ]
         url = "/".join(parts)
-        data = {"txid": ",".join(trade_ids), "trades": True}
-        response = self.make_auth_req(url, data)
-        trades = [
-            {**response[trade_id], **{"trade_id": trade_id}} for trade_id in trade_ids
-        ]
+        trades: list[dict[str, Any]] = []
+        for start in range(0, len(trade_ids), C.KRAKEN_MAX_TRADE_IDS):
+            batch = trade_ids[start : start + C.KRAKEN_MAX_TRADE_IDS]
+            data = {"txid": ",".join(batch), "trades": True}
+            response = self.make_auth_req(url, data)
+            trades += [{**response[id], "trade_id": id} for id in batch]
         return trades
 
     def standardize_order(
@@ -539,15 +680,18 @@ class Kraken(CEX):
         std: dict[str, Any] = {}
         std["symbol"] = order["descr"]["pair"]
         std["orderId"] = order["order_id"]
-        std["transactTime"] = int((order["closetm"] + order["opentm"]) / 2 * 1000)
+        # Kraken leaves closetm out until the order has closed.
+        closed = order.get("closetm", order["opentm"])
+        std["transactTime"] = int((closed + order["opentm"]) / 2 * 1000)
         std["price"] = round(float(order["price"]), 10)
         side = order["descr"]["type"].upper()
-        origQty = float(order["vol"])
+        origQty: float | None = float(order["vol"])
         if side == C.BUY:
             # Buys are submitted with the viqc flag, so Kraken reports vol in the
             # quote currency. Divide by price to recover base quantity. A stricter
-            # test is `"viqc" in order["oflags"].split(",")`.
-            origQty = round(origQty / std["price"], 10)
+            # test is `"viqc" in order["oflags"].split(",")`. An order that did not
+            # trade has no price to divide by.
+            origQty = round(origQty / std["price"], 10) if std["price"] else None
         std["origQty"] = origQty
         std["executedQty"] = float(order["vol_exec"])
         std["cummulativeQuoteQty"] = round(std["price"] * std["executedQty"], 10)

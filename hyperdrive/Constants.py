@@ -172,6 +172,9 @@ SCRIPT_FAILURE_THRESHOLD = 0.95
 ALPACA_FREE_DELAY = 0.5
 ORDER_FILL_TIMEOUT = 300  # live, generous for a slow open
 ORDER_FILL_TEST_TIMEOUT = 60  # paper, CI reports fast
+ORDER_CANCEL_TIMEOUT = 90  # longer than the minute of Alpaca's request limit
+# For each order that is read. Alpaca takes 200 requests a minute and refuses the
+# rest, cancellations included, so the reads have to stay well below that.
 ORDER_POLL_DELAY = 1
 # Alpaca states that are finished and can never fill. done_for_day is excluded
 # on purpose: the order can still be live, so it must reach the deadline where
@@ -224,6 +227,11 @@ BINANCE_FEE = 0.001
 KRAKEN_SYMBOLS = {"BTC": "XXBT", "USD": "ZUSD"}
 BINANCE_TEST_SPEND = 0.01
 KRAKEN_TEST_SPEND = 0.005
+# Kraken's lowest tier takes 15 calls and gives back one every three seconds, so
+# polling at this pace never uses them up.
+KRAKEN_POLL_DELAY = 3
+KRAKEN_ENDED_STATES = {"closed", "canceled", "expired"}
+KRAKEN_MAX_TRADE_IDS = 20  # in one QueryTrades request
 
 
 class PathFinder:

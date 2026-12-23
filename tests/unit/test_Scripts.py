@@ -1,6 +1,7 @@
-"""Tests for import-safe multiprocessing script entry points."""
+"""Tests for the entry points in scripts/."""
 
 import importlib
+import runpy
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
@@ -12,22 +13,20 @@ import pytest
 
 from hyperdrive import Constants as C
 from hyperdrive.TimeMachine import TimeTraveller
+from hyperdrive.Workflow import Flow
 
-RECENT_SCRIPTS = [
-    ("scripts.update_dividends", "update_poly_dividends", "save_dividends"),
-    ("scripts.update_splits", "update_poly_splits", "save_splits"),
-    ("scripts.update_intraday", "update_poly_intraday", "save_intraday"),
-]
+RECENT = {"timeframe": "3m", "retries": C.DEFAULT_RETRIES}
 
-HISTORICAL_SCRIPTS = [
-    ("scripts.update_hist_dividends", "update_poly_dividends", "save_dividends"),
-    ("scripts.update_hist_splits", "update_poly_splits", "save_splits"),
-]
-
-ALL_SCRIPTS = [
-    *(case[0] for case in RECENT_SCRIPTS),
-    *(case[0] for case in HISTORICAL_SCRIPTS),
-    "scripts.update_hist_ohlc",
+# Script, provider, method and its options, and how many of 100 symbols the
+# stored list holds. The last one can be a coin or a member of the Nasdaq 100.
+UPDATE_SCRIPTS = [
+    ("update_dividends", "Polygon", "save_dividends", RECENT, 100),
+    ("update_splits", "Polygon", "save_splits", RECENT, 100),
+    ("update_intraday", "Polygon", "save_intraday", {"timeframe": "3d"}, 99),
+    ("update_hist_dividends", "Polygon", "save_dividends", {"timeframe": "max"}, 100),
+    ("update_hist_splits", "Polygon", "save_splits", {"timeframe": "max"}, 100),
+    ("update_hist_intraday", "Polygon", "save_intraday", {"timeframe": "30d"}, 99),
+    ("update_hist_ohlc", "AlpacaData", "save_ohlc", {"timeframe": "10y"}, 99),
 ]
 
 
@@ -48,150 +47,86 @@ def load_script(name: str) -> ModuleType:
     return importlib.import_module(name)
 
 
-@pytest.mark.parametrize("module_name", ALL_SCRIPTS)
-def test_script_import_has_no_runtime_state(module_name: str) -> None:
+@pytest.mark.parametrize("name", [*(case[0] for case in UPDATE_SCRIPTS), "update_ohlc"])
+def test_script_import_has_no_runtime_state(name: str) -> None:
     """Keep clients, symbol scopes, counters, and processes out of imports."""
-    module = load_script(module_name)
+    module = load_script(f"scripts.{name}")
 
     for runtime_name in ("alpc", "counter", "p1", "p2", "poly", "symbols"):
         assert runtime_name not in vars(module)
 
 
-@pytest.mark.parametrize("module_name", [case[0] for case in RECENT_SCRIPTS])
-def test_recent_main_uses_spawn(module_name: str) -> None:
-    """Build recent-data workers and counters from the spawn context."""
-    module = load_script(module_name)
-    stocks = ["AAPL", "MSFT"]
-    market = MagicMock()
-    market.get_symbols.return_value = stocks
-    context = MagicMock()
-    context.Value.return_value.value = 100
-    provider = patch.object(module, "Polygon")
-
-    with (
-        patch.object(module, "MarketData", return_value=market),
-        patch.object(module, "get_context", return_value=context) as get_context,
-        provider as provider_class,
-    ):
-        result = module.main()
-
-    get_context.assert_called_once_with("spawn")
-    context.Value.assert_called_once_with("i", 0)
-    context.Process.return_value.start.assert_called_once_with()
-    context.Process.return_value.join.assert_called_once_with()
-    provider_class.assert_not_called()
-    assert result == 0
-    process_symbols = context.Process.call_args.kwargs["args"][0]
-    expected = (
-        stocks + module.POLY_CRYPTO_SYMBOLS if "intraday" in module_name else stocks
-    )
-    assert process_symbols == expected
-
-
-@pytest.mark.parametrize("module_name", [case[0] for case in HISTORICAL_SCRIPTS])
-def test_historical_main_uses_spawn_and_slice(module_name: str) -> None:
-    """Preserve the historical scripts' second-half symbol scope."""
-    module = load_script(module_name)
-    symbols = [f"S{index}" for index in range(252)]
-    market = MagicMock()
-    market.get_symbols.return_value = symbols
-    context = MagicMock()
-
-    with (
-        patch.object(module, "MarketData", return_value=market),
-        patch.object(module, "get_context", return_value=context) as get_context,
-        patch.object(module, "Polygon") as provider_class,
-    ):
-        result = module.main()
-
-    get_context.assert_called_once_with("spawn")
-    context.Process.return_value.start.assert_called_once_with()
-    context.Process.return_value.join.assert_called_once_with()
-    provider_class.assert_not_called()
-    assert context.Process.call_args.kwargs["args"] == (symbols[250:],)
-    assert result == 0
-
-
-def test_historical_ohlc_main_uses_spawn() -> None:
-    """Build the historical Alpaca scope before spawning its worker."""
-    module = load_script("scripts.update_hist_ohlc")
-    market = MagicMock()
-    market.get_symbols.return_value = ["MSFT", "AAPL"]
-    market.get_ndx.return_value = pd.DataFrame({C.SYMBOL: ["AAPL", "NVDA"]})
-    context = MagicMock()
-
-    with (
-        patch.object(module, "MarketData", return_value=market),
-        patch.object(module, "get_context", return_value=context) as get_context,
-        patch.object(module, "AlpacaData") as provider_class,
-    ):
-        result = module.main()
-
-    get_context.assert_called_once_with("spawn")
-    provider_class.assert_not_called()
-    assert context.Process.call_args.kwargs["args"] == (["AAPL", "MSFT", "NVDA"],)
-    assert result == 0
-
-
-@pytest.mark.parametrize(("module_name", "worker_name", "save_name"), RECENT_SCRIPTS)
-def test_recent_worker_owns_provider(
-    module_name: str,
-    worker_name: str,
+@pytest.mark.parametrize(
+    ("name", "provider_name", "save_name", "options", "stocks"), UPDATE_SCRIPTS
+)
+@pytest.mark.parametrize(("missed", "exit_code"), [(5, 0), (6, 1), (100, 1)])
+def test_update_fails_when_symbols_are_missed(
+    name: str,
+    provider_name: str,
     save_name: str,
+    options: dict[str, str | int],
+    stocks: int,
+    missed: int,
+    exit_code: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Construct recent-data providers inside their worker functions."""
-    module = load_script(module_name)
+    """Try every symbol, and fail a run that updates less than 95% of them."""
+    module = load_script(f"scripts.{name}")
+    symbols = [f"S{index:02}" for index in range(100)]
     monkeypatch.setenv("POLYGON", "token")
-    monkeypatch.setattr(module.C, "CI", False)
+    monkeypatch.setattr(C, "CI", False)
+    monkeypatch.setattr(C, "TEST", False)
+    monkeypatch.setattr(C, "POLY_CRYPTO_SYMBOLS", symbols[99:])
+    clock = MagicMock()
+    clock.now.return_value.hour = 12
+    monkeypatch.setattr(module, "datetime", clock, raising=False)
     provider = MagicMock(provider="polygon")
-    getattr(provider, save_name).return_value = (
-        [] if save_name == "save_intraday" else ""
-    )
-    counter = Counter()
+    provider.get_symbols.return_value = symbols[:stocks]
+    provider.get_ndx.return_value = pd.DataFrame({C.SYMBOL: symbols[98:]})
+    save = getattr(provider, save_name)
+    save.side_effect = [ConnectionError()] * missed + [["file"]] * (100 - missed)
 
-    with patch.object(module, "Polygon", return_value=provider) as provider_class:
-        getattr(module, worker_name)(["AAPL"], counter)
+    with patch.object(module, provider_name, return_value=provider):
+        assert module.main() == exit_code
 
-    provider_class.assert_called_once()
-    getattr(provider, save_name).assert_called_once()
-    assert counter.value == 1
+    assert [call.kwargs for call in save.call_args_list] == [
+        {"symbol": symbol} | options for symbol in symbols
+    ]
 
 
 @pytest.mark.parametrize(
-    ("module_name", "worker_name", "save_name"), HISTORICAL_SCRIPTS
+    ("name", "save_name", "exit_code"),
+    [
+        ("update_dividends", "save_dividends", 1),
+        ("update_hist_dividends", "save_dividends", 1),
+        ("update_hist_splits", "save_splits", 1),
+        ("update_intraday", "save_intraday", 1),
+        ("update_hist_intraday", "save_intraday", 1),
+        # A quarter without a single split is normal.
+        ("update_splits", "save_splits", 0),
+    ],
 )
-def test_historical_worker_owns_provider(
-    module_name: str,
-    worker_name: str,
+def test_update_fails_when_nothing_is_stored(
+    name: str,
     save_name: str,
+    exit_code: int,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Construct historical Polygon providers inside their workers."""
-    module = load_script(module_name)
-    monkeypatch.setattr(module.C, "CI", False)
+    """A source that answers every symbol with nothing must not pass as a success."""
+    module = load_script(f"scripts.{name}")
+    monkeypatch.setenv("POLYGON", "token")
+    clock = MagicMock()
+    clock.now.return_value.hour = 12
+    monkeypatch.setattr(module, "datetime", clock, raising=False)
     provider = MagicMock(provider="polygon")
+    provider.get_symbols.return_value = ["AAPL", "MSFT"]
+    getattr(provider, save_name).return_value = []
 
-    with patch.object(module, "Polygon", return_value=provider) as provider_class:
-        getattr(module, worker_name)(["AAPL"])
+    with patch.object(module, "Polygon", return_value=provider):
+        assert module.main() == exit_code
 
-    provider_class.assert_called_once_with()
-    getattr(provider, save_name).assert_called_once()
-
-
-def test_historical_ohlc_worker_owns_provider(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Construct the historical Alpaca provider inside its worker."""
-    module = load_script("scripts.update_hist_ohlc")
-    monkeypatch.setattr(module.C, "CI", False)
-    provider = MagicMock(provider="alpaca")
-
-    with patch.object(module, "AlpacaData", return_value=provider) as provider_class:
-        module.update_alpc_ohlc(["AAPL"])
-
-    provider_class.assert_called_once_with(paper=module.C.TEST)
-    provider.save_ohlc.assert_called_once_with(symbol="AAPL", timeframe="10y")
+    assert "Stored 0 " in capsys.readouterr().out
 
 
 def test_ohlc_worker_uses_timeframe_override(
@@ -215,12 +150,13 @@ def test_ohlc_worker_uses_timeframe_override(
     [
         ("2026-06-22", "2026-06-18"),  # a Monday, after a holiday on Friday
         ("2026-09-08", "2026-09-04"),  # a Tuesday, after a holiday on Monday
+        ("2012-10-31", "2012-10-26"),  # a Wednesday, after a storm closed two days
     ],
 )
 def test_ohlc_window_reaches_past_a_long_weekend(
     run_date: str, last_trading_day: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Ask for a trading day on the first run after three days without one."""
+    """Ask for a trading day on the first run after three or four without one."""
     module = load_script("scripts.update_ohlc")
     monkeypatch.delenv("OHLC_TIMEFRAME", raising=False)
     monkeypatch.setattr(module.C, "CI", False)
@@ -233,6 +169,56 @@ def test_ohlc_window_reaches_past_a_long_weekend(
     with patch("hyperdrive.TimeMachine.datetime") as clock:
         clock.now.side_effect = started.astimezone
         assert last_trading_day in TimeTraveller().dates_in_range(timeframe)
+
+
+def test_ohlc_worker_replaces_coin_prices_stored_a_day_early(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Leave one row per UTC day in a coin's file, with the price of that day."""
+    module = load_script("scripts.update_ohlc")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OHLC_TIMEFRAME", raising=False)
+    monkeypatch.setattr(module.C, "CI", False)
+    monkeypatch.setattr(module.C, "TEST", False)
+    monkeypatch.setenv("ALPACA", "test_alpaca_key")
+    monkeypatch.setenv("ALPACA_SECRET", "test_alpaca_secret")
+    today = pd.Timestamp.now("UTC").tz_localize(None).normalize()
+    prices = pd.Series(range(1000), index=pd.date_range(end=today, periods=1000))
+    requested = []
+
+    def request_bars(url: str, params: dict[str, str], **kwargs: object) -> MagicMock:
+        requested.append(params["start"])
+        bars = [
+            {"t": f"{day:%Y-%m-%d}T00:00:00Z", "o": price, "h": price, "l": price}
+            | {"c": price}
+            for day, price in prices[params["start"] :].items()
+        ]
+        response = MagicMock(ok=True)
+        response.json.return_value = {"bars": {"BTC/USD": bars}}
+        return response
+
+    def download(key: str) -> None:
+        Path(key).parent.mkdir(parents=True, exist_ok=True)
+        rows = [
+            f"{day:%Y-%m-%d}" + f",{price}" * 4
+            for day, price in prices.shift(-1).dropna()[-120:].items()
+            for _ in range(3)
+        ]
+        header = ",".join([C.TIME, C.OPEN, C.HIGH, C.LOW, C.CLOSE])
+        Path(key).write_text("\n".join([header, *rows]))
+
+    with (
+        patch("hyperdrive.FileOps.Store") as store,
+        patch("hyperdrive.DataSource.requests.get", side_effect=request_bars),
+    ):
+        store.return_value.download_file.side_effect = download
+        store.return_value.finder = C.PathFinder()
+        module.update_alpc_ohlc([], ["BTC/USD"], Counter())
+
+    saved = pd.read_csv(C.PathFinder().get_ohlc_path("X%3ABTCUSD", "alpaca"))
+    expected = prices[requested[0] :]
+    assert saved[C.TIME].tolist() == [f"{day:%Y-%m-%d}" for day in expected.index]
+    assert saved[C.CLOSE].tolist() == expected.tolist()
 
 
 def write_stored_ohlc(key: str) -> None:
@@ -282,6 +268,26 @@ def test_ohlc_worker_counts_an_empty_fetch_as_failed(
     assert result.startswith("[alpaca 1/1] AAPL: failed after ")
     assert result.endswith(f"s: {error}")
     alpaca.writer.update_csv.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("args", "time"), [([], "00:00"), ([""], "00:00"), (["14:30"], "14:30")]
+)
+def test_sleep_waits_for_midnight_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], time: str
+) -> None:
+    """Wait for the given time, for as long as an on-time prediction run has to."""
+    monkeypatch.setattr("sys.argv", ["sleep.py", *args])
+    with patch.object(TimeTraveller, "sleep_until") as sleep_until:
+        runpy.run_path("scripts/sleep.py")
+
+    sleep_until.assert_called_once()
+    assert sleep_until.call_args.args == (time,)
+    latest = (
+        Flow().get_workflow_start_time("predict")
+        + sleep_until.call_args.kwargs["max_wait"]
+    )
+    assert f"{latest:%H:%M}" == "00:00"
 
 
 def test_update_api_import_has_no_runtime_state() -> None:

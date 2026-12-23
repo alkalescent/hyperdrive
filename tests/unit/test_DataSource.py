@@ -954,14 +954,6 @@ class TestMarketDataSave:
     @pytest.mark.parametrize(
         ("save_name", "get_name", "path_name", "column", "kwargs"),
         [
-            (
-                "save_dividends",
-                "get_dividends",
-                "get_dividends_path",
-                C.EX,
-                {"symbol": "AAPL"},
-            ),
-            ("save_splits", "get_splits", "get_splits_path", C.EX, {"symbol": "AAPL"}),
             ("save_ohlc", "get_ohlc", "get_ohlc_path", C.TIME, {"symbol": "AAPL"}),
             (
                 "save_unemployment_rate",
@@ -1004,6 +996,23 @@ class TestMarketDataSave:
             getattr(market_data, save_name)(**kwargs)
 
         mock_file_ops["store"].download_file.assert_called_once_with(str(stored_path))
+        mock_file_ops["writer"].update_csv.assert_not_called()
+
+    @pytest.mark.parametrize("kind", ["dividends", "splits"])
+    def test_save_leaves_the_stored_file_on_empty_fetch(
+        self, market_data: Any, mock_file_ops: dict[str, MagicMock], kind: str
+    ) -> None:
+        """Test a window without a dividend or a split is no failure and no save."""
+        with patch.object(market_data, f"get_{kind}", return_value=pd.DataFrame()):
+            assert getattr(market_data, f"save_{kind}")(symbol="AAPL") is None
+
+        # A failed request is not an empty window. It counts as a failure.
+        with (
+            patch.object(market_data, f"get_{kind}", side_effect=ConnectionError),
+            pytest.raises(ConnectionError),
+        ):
+            getattr(market_data, f"save_{kind}")(symbol="AAPL")
+
         mock_file_ops["writer"].update_csv.assert_not_called()
 
     def test_get_s2f_ratio(
@@ -1420,6 +1429,36 @@ class TestPolygonIntraday:
             [dates[2]],
         ]
 
+    def test_get_intraday_retries_a_failed_request(
+        self, polygon: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a date is requested again, within the rate limit, when it fails."""
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", lambda delay: None)
+        polygon.obey_free_limit = MagicMock()
+        polygon.traveller.dates_in_range = lambda timeframe: [
+            "2024-03-11",
+            "2024-03-12",
+        ]
+        get_aggs = polygon.client.get_aggs
+        get_aggs.side_effect = [ConnectionError("reset"), [], []]
+
+        assert list(polygon.get_intraday(symbol="AAPL")) == []
+
+        requested = [request.kwargs["from_"] for request in get_aggs.call_args_list]
+        assert requested == ["2024-03-11", "2024-03-11", "2024-03-12"]
+        assert polygon.obey_free_limit.call_count == 3
+
+    def test_get_intraday_raises_when_a_date_keeps_failing(
+        self, polygon: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test an outage is not taken for a run of holidays."""
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", lambda delay: None)
+        polygon.obey_free_limit = MagicMock()
+        polygon.client.get_aggs.side_effect = ConnectionError("reset")
+
+        with pytest.raises(ConnectionError):
+            list(polygon.get_intraday(symbol="AAPL", timeframe="2d"))
+
 
 class TestAlpacaDataOHLC:
     """Unit tests for AlpacaData OHLC methods."""
@@ -1536,6 +1575,26 @@ class TestMarketDataIntraday:
 
         result = market_data.save_intraday(symbol="AAPL")
         assert len(result) == 1
+
+    def test_save_intraday_skips_a_day_without_bars(
+        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
+    ) -> None:
+        """Test an empty day does not keep the next one from being saved."""
+        market_data.get_intraday = lambda **kw: [
+            pd.DataFrame({C.TIME: pd.date_range(start, periods=bars, freq="1min")})
+            for start, bars in [
+                ("2024-01-02 09:30", 5),
+                ("2024-01-03 09:30", 0),
+                ("2024-01-04 09:30", 5),
+            ]
+        ]
+        market_data.finder.get_intraday_path = lambda s, d, p: str(tmp_path / d)
+        mock_file_ops["reader"].update_df.side_effect = lambda f, df, *args: df
+        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
+
+        saved = market_data.save_intraday(symbol="AAPL")
+
+        assert [Path(name).name for name in saved] == ["2024-01-02", "2024-01-04"]
 
     def test_obey_free_limit_with_delay(self, market_data: Any) -> None:
         """Test obey_free_limit when delay is needed."""
@@ -1850,7 +1909,7 @@ class TestAlpacaDataCryptoOHLC:
         alpaca_data.finder.get_ohlc_path = tracking_get_ohlc_path
 
         df = alpaca_data.get_ohlc(symbol="BTC/USD", timeframe="1m")
-        assert C.TIME in df.columns
+        assert df[C.TIME].tolist() == [pd.Timestamp("2024-01-01")]
 
         # Verify that the Polygon-format symbol was used for the path,
         # not the raw Alpaca symbol

@@ -18,6 +18,11 @@ on:
 permissions:
   contents: read
 
+# A late run and the next one can reach the same midnight. The second waits.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
