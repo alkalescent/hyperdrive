@@ -105,13 +105,14 @@ class AlpacaEx(CEX):
         Waiting is bounded, and any order still open at the deadline is
         cancelled on either account, since a resting order reserves buying
         power until it is withdrawn. The live account then fails the call, and
-        the error carries the orders that did fill, so the broker never holds
-        positions the caller cannot record. The paper account reports the
-        cancellations and returns whatever filled, since orders not filling
-        outside market hours is expected there.
+        the error carries the orders that did fill, so the caller can record
+        them. The paper account reports the cancellations and returns whatever
+        filled, since orders not filling outside market hours is expected there.
 
         When an order cannot be placed, no further one is. The orders before it
         are awaited in the same way, and then the call fails on either account.
+        The error names the symbol, since Alpaca can take an order although the
+        request for it fails. Such an order has no ID here and is not awaited.
 
         Args:
             symbols: Symbols to trade.
@@ -130,15 +131,19 @@ class AlpacaEx(CEX):
         ended: list[dict[str, Any]] = []
         pending: dict[str, dict[str, Any]] = {}
         failure: Exception | None = None
+        unplaced = ""
         for symbol in symbols:
             try:
                 order = func(symbol, **kwargs)
             except Exception as error:
+                error.add_note(
+                    f"The order for {symbol} may still fill, unless Alpaca refused it."
+                )
                 if not (ended or pending):
                     raise
                 # The orders before this one stand at the broker, so they are seen
                 # through before the call fails.
-                failure = error
+                failure, unplaced = error, symbol
                 break
             # Logged at once, so the order can be found if the run stops here.
             print(f"Order {order['id']} placed", flush=True)
@@ -172,7 +177,9 @@ class AlpacaEx(CEX):
             if order["status"] != "filled" and float(order.get("filled_qty") or 0) > 0
         ]
         problems = {
-            "Placing failed after": {order["id"] for order in orders if failure},
+            f"Placing {unplaced} failed after": {
+                order["id"] for order in orders if failure
+            },
             f"Cancelled orders unfilled after {timeout}s": late
             - {order["id"] for order in filled},
             "cancellation not confirmed": set(pending),

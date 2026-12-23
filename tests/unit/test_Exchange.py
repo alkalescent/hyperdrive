@@ -1222,12 +1222,14 @@ class TestAlpacaUnfilledOrders:
         )
 
         with pytest.raises(
-            UnfilledOrderError, match="^Placing failed after: a, b; .* in part: b$"
+            UnfilledOrderError, match="^Placing c failed after: a, b; .* in part: b$"
         ) as error:
             self.fill(alpaca, account, paper)
 
         assert [order["id"] for order in error.value.orders] == ["a", "b"]
-        assert str(error.value.__cause__) == "insufficient buying power"
+        cause = error.value.__cause__
+        assert str(cause) == "insufficient buying power"
+        assert "order for c may still fill" in getattr(cause, "__notes__", [""])[0]
         assert account.placed == ["a", "b"]
         assert account.cancelled == ["b"]
 
@@ -1245,7 +1247,7 @@ class TestAlpacaUnfilledOrders:
         alpaca.get_order = lambda id: {"id": id, "status": "filled"}
 
         with pytest.raises(
-            UnfilledOrderError, match="^Placing failed after: a$"
+            UnfilledOrderError, match="^Placing b failed after: a$"
         ) as error:
             alpaca.fill_orders(["a", "b"], place)
 
@@ -1257,9 +1259,12 @@ class TestAlpacaUnfilledOrders:
         """Nothing stands at the broker yet, so there is nothing to wait for."""
         account = FakeAccount({"a": {}, "b": {}}, unplaceable="a")
 
-        with pytest.raises(RuntimeError, match="insufficient buying power"):
+        with pytest.raises(RuntimeError, match="insufficient buying power") as error:
             self.fill(alpaca, account)
 
+        assert (
+            "order for a may still fill" in getattr(error.value, "__notes__", [""])[0]
+        )
         assert account.placed == []
         assert fake_clock == [0.0]
 
