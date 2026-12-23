@@ -84,7 +84,7 @@ def test_update_fails_when_symbols_are_missed(
     provider.get_symbols.return_value = symbols[:stocks]
     provider.get_ndx.return_value = pd.DataFrame({C.SYMBOL: symbols[98:]})
     save = getattr(provider, save_name)
-    save.side_effect = [ConnectionError()] * missed + [[]] * (100 - missed)
+    save.side_effect = [ConnectionError()] * missed + [["file"]] * (100 - missed)
 
     with patch.object(module, provider_name, return_value=provider):
         assert module.main() == exit_code
@@ -92,6 +92,41 @@ def test_update_fails_when_symbols_are_missed(
     assert [call.kwargs for call in save.call_args_list] == [
         {"symbol": symbol} | options for symbol in symbols
     ]
+
+
+@pytest.mark.parametrize(
+    ("name", "save_name", "exit_code"),
+    [
+        ("update_dividends", "save_dividends", 1),
+        ("update_hist_dividends", "save_dividends", 1),
+        ("update_hist_splits", "save_splits", 1),
+        ("update_intraday", "save_intraday", 1),
+        ("update_hist_intraday", "save_intraday", 1),
+        # A quarter without a single split is normal.
+        ("update_splits", "save_splits", 0),
+    ],
+)
+def test_update_fails_when_nothing_is_stored(
+    name: str,
+    save_name: str,
+    exit_code: int,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A source that answers every symbol with nothing must not pass as a success."""
+    module = load_script(f"scripts.{name}")
+    monkeypatch.setenv("POLYGON", "token")
+    clock = MagicMock()
+    clock.now.return_value.hour = 12
+    monkeypatch.setattr(module, "datetime", clock, raising=False)
+    provider = MagicMock(provider="polygon")
+    provider.get_symbols.return_value = ["AAPL", "MSFT"]
+    getattr(provider, save_name).return_value = []
+
+    with patch.object(module, "Polygon", return_value=provider):
+        assert module.main() == exit_code
+
+    assert "Stored 0 " in capsys.readouterr().out
 
 
 def test_ohlc_worker_uses_timeframe_override(

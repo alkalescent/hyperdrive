@@ -11,14 +11,15 @@ def main() -> int:
     """Update recent dividends, and fail when too many symbols are missed."""
     polygon = Polygon()
     symbols = polygon.get_symbols()
-    updated = 0
+    updated = stored = 0
     for symbol in symbols:
         try:
-            polygon.save_dividends(
+            if polygon.save_dividends(
                 symbol=symbol,
                 timeframe="3m",
                 retries=1 if C.TEST else C.DEFAULT_RETRIES,
-            )
+            ):
+                stored += 1
             updated += 1
         except Exception as error:
             print(f"Polygon.io dividend update failed for {symbol}.")
@@ -29,7 +30,9 @@ def main() -> int:
             )
             if C.CI and os.path.exists(filename):
                 os.remove(filename)
-    if symbols:
+    print(f"Stored {stored} files for {len(symbols)} symbols.")
+    # Some symbols pay every quarter, so a run without any got no data.
+    if stored:
         return 0 if updated / len(symbols) >= C.SCRIPT_FAILURE_THRESHOLD else 1
     return 1
 

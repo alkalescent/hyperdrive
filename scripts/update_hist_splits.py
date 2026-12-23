@@ -11,14 +11,15 @@ def main() -> int:
     """Store all splits of every symbol, and fail when too many are missed."""
     polygon = Polygon()
     symbols = polygon.get_symbols()
-    updated = 0
+    updated = stored = 0
     for symbol in symbols:
         filename = PathFinder().get_splits_path(
             symbol=symbol,
             provider=polygon.provider,
         )
         try:
-            polygon.save_splits(symbol=symbol, timeframe="max")
+            if polygon.save_splits(symbol=symbol, timeframe="max"):
+                stored += 1
             updated += 1
         except Exception as error:
             print(f"Polygon.io split update failed for {symbol}.")
@@ -26,7 +27,9 @@ def main() -> int:
         finally:
             if C.CI and os.path.exists(filename):
                 os.remove(filename)
-    if symbols:
+    print(f"Stored {stored} files for {len(symbols)} symbols.")
+    # Some symbols have split before, so a run without any got no data.
+    if stored:
         return 0 if updated / len(symbols) >= C.SCRIPT_FAILURE_THRESHOLD else 1
     return 1
 
