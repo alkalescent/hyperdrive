@@ -690,6 +690,23 @@ class TestKrakenAwaitOrder:
         assert [fill["tradeId"] for fill in order["fills"]] == ["TZX2YO-WCZN5-6GIH3E"]
         assert fake_clock == [3 * C.KRAKEN_POLL_DELAY]
 
+    def test_asks_again_for_the_trades_of_a_closed_order(
+        self, kraken: Any, fake_clock: list[float]
+    ) -> None:
+        """One failed request must not lose the record of a closed order."""
+        trades = kraken.get_trades(SAMPLE_KRAKEN_ORDER["trades"])
+        kraken.get_order = MagicMock(return_value=SAMPLE_KRAKEN_ORDER)
+        kraken.get_trades = MagicMock(
+            side_effect=[Exception(["EService:Unavailable"]), trades]
+        )
+
+        order = kraken.await_order("OD74VW-UPIQ7-A47XCN")
+
+        assert [fill["tradeId"] for fill in order["fills"]] == ["TZX2YO-WCZN5-6GIH3E"]
+        assert fake_clock == [C.KRAKEN_POLL_DELAY]
+        # A second read of the order would use up the call that its trades need.
+        kraken.get_order.assert_called_once()
+
     @pytest.mark.parametrize(("status", "waited"), [("open", 300), ("canceled", 0)])
     def test_records_an_order_that_did_not_trade(
         self, kraken: Any, fake_clock: list[float], status: str, waited: float

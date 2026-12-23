@@ -609,27 +609,30 @@ class Kraken(CEX):
             Standardized order data.
 
         Raises:
-            TimeoutError: If the last read failed when the time was up. What an
-                earlier read showed may no longer be true.
+            TimeoutError: If the order or its trades could not be read when the time
+                was up. What an earlier read showed may no longer be true.
         """
+        order: dict[str, Any] = {}
         deadline = monotonic() + C.ORDER_FILL_TIMEOUT
         while True:
-            order: dict[str, Any] = {}
+            time_is_up = monotonic() >= deadline
             try:
-                order = self.get_order(order_id)
+                # Kraken gives back one call in each pause, so an order that has
+                # ended is not read again while its trades are missing.
+                if order.get("status") not in C.KRAKEN_ENDED_STATES:
+                    order = self.get_order(order_id)
+                if time_is_up or order["status"] in C.KRAKEN_ENDED_STATES:
+                    trades = self.get_trades(order.get("trades") or [])
+                    break
             except Exception as error:
                 # The order stands at the exchange, so keep asking for it.
                 print(f"Order {order_id} could not be read: {error}")
-            if order.get("status") in C.KRAKEN_ENDED_STATES:
-                break
-            if monotonic() >= deadline:
-                print(f"Order {order_id} has not ended after {C.ORDER_FILL_TIMEOUT}s")
-                break
+                if time_is_up:
+                    raise TimeoutError(f"Order {order_id} could not be read") from error
             sleep(C.KRAKEN_POLL_DELAY)
 
-        if not order:
-            raise TimeoutError(f"Order {order_id} could not be read")
-        trades = self.get_trades(order.get("trades") or [])
+        if order["status"] not in C.KRAKEN_ENDED_STATES:
+            print(f"Order {order_id} has not ended after {C.ORDER_FILL_TIMEOUT}s")
         return self.standardize_order(order, trades)
 
     def get_trades(self, trade_ids: list[str]) -> list[dict[str, Any]]:
