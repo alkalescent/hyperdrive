@@ -11,9 +11,15 @@ auth = Auth.Token(token)
 git = Github(auth=auth)
 repo = git.get_repo(repo_name)
 workflows = repo.get_workflows()
+refused = []
 for workflow in workflows:
-    try:
-        workflow.enable()
-    except Exception as e:
-        print(e)
+    # After 60 quiet days GitHub pauses every schedule, this job's own too, so the
+    # active ones are enabled again each day. One that a person disabled stays off.
+    if workflow.state not in {"active", "disabled_inactivity"}:
+        print(f"{workflow.name} stays {workflow.state}")
+    # PyGithub answers a refusal with False and raises nothing.
+    elif not workflow.enable():
+        refused.append(workflow.name)
 git.close()
+if refused:
+    raise SystemExit(f"GitHub refused to enable {', '.join(refused)}")

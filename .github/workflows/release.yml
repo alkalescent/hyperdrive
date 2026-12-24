@@ -8,6 +8,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+  # By default a newer run replaces the one that waits. If the newer merge has
+  # [skip release], the release that waited would never be published.
+  queue: max
+
 jobs:
   test:
     name: Test
@@ -27,7 +34,6 @@ jobs:
     permissions:
       contents: write  # Needed to push the version tag
     outputs:
-      new_version: ${{ steps.version.outputs.new_tag }}
       tag_name: ${{ steps.version.outputs.new_tag }}
       pypi_version: ${{ steps.set-version.outputs.pypi_version }}
     
@@ -77,15 +83,8 @@ jobs:
         ref: ${{ needs.version.outputs.tag_name }}
         fetch-depth: 0  # Full history needed for hatch-vcs
     
-    - name: Set up Python
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    
-    - name: Install uv
-      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - name: Set up Python and uv
+      uses: ./.github/actions/setup
     
     - name: Build distributions
       run: |
@@ -111,10 +110,6 @@ jobs:
       contents: write  # Needed to create the release
     
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        ref: master
-    
     - name: Create Release
       uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
       with:
@@ -132,7 +127,6 @@ jobs:
           ```
         generate_release_notes: true
         draft: false
-        prerelease: ${{ contains(needs.version.outputs.new_version, 'alpha') || contains(needs.version.outputs.new_version, 'beta') || contains(needs.version.outputs.new_version, 'rc') }}
 
   smoke-pypi:
     name: Smoke PyPI
@@ -149,55 +143,13 @@ jobs:
         python-version: '3.11'
     
     - name: Install from PyPI
+      env:
+        VERSION: ${{ needs.version.outputs.pypi_version }}
       run: |
-        NAME="${{ github.event.repository.name }}"
-        VERSION="${{ needs.version.outputs.pypi_version }}"
-        MAX_ATTEMPTS=40
-        SLEEP_SECONDS=15
-        RELEASE_JSON="$RUNNER_TEMP/release.json"
         DIST="$RUNNER_TEMP/pypi"
-
-        # Read this version's own JSON page instead of the project's simple
-        # index. The CDN can serve a simple index from before the upload for
-        # over 10 minutes: alkalescent/interstellar's v1.5.0 release run on
-        # 2026-11-25 saw one such page on all 40 attempts, starting 22 s after
-        # the upload. This job is the first to request its version's page,
-        # after the upload, so no edge holds an older copy of it. Only a 404
-        # is retried; any other status fails at once.
-        for i in $(seq 1 $MAX_ATTEMPTS); do
-          STATUS=$(curl -sS -o "$RELEASE_JSON" -w '%{http_code}' \
-            "https://pypi.org/pypi/${NAME}/${VERSION}/json")
-          if [ "$STATUS" = 200 ]; then
-            echo "Found ${NAME} ${VERSION} on attempt $i"
-            break
-          fi
-          if [ "$STATUS" != 404 ]; then
-            echo "PyPI returned HTTP $STATUS for ${NAME} ${VERSION}"
-            exit 1
-          fi
-          if [ "$i" = "$MAX_ATTEMPTS" ]; then
-            echo "Timed out after $((MAX_ATTEMPTS * SLEEP_SECONDS)) seconds"
-            exit 1
-          fi
-          echo "Attempt $i/$MAX_ATTEMPTS: not on PyPI yet, waiting ${SLEEP_SECONDS}s..."
-          sleep $SLEEP_SECONDS
-        done
-
-        # The page lists one wheel. Check its SHA-256, then install that file,
-        # with its dependencies from PyPI's index as a user's install takes them.
-        WHEEL_INFO=$(jq -er '[.urls[] | select(.packagetype == "bdist_wheel")]
-          | if length == 1 then .[0] | "\(.url) \(.digests.sha256)"
-            else error("expected one wheel, found \(length)") end' "$RELEASE_JSON")
-        read -r URL SHA256 <<< "$WHEEL_INFO"
-        case "$URL" in
-          https://files.pythonhosted.org/packages/*) ;;
-          *) echo "Unexpected wheel URL: $URL"; exit 1 ;;
-        esac
-        mkdir -p "$DIST"
-        WHEEL="$DIST/${URL##*/}"
-        curl -fsSL --retry 3 -o "$WHEEL" "$URL"
-        echo "$SHA256  $WHEEL" | sha256sum -c -
-        pip install "$WHEEL"
+        bash util/fetch_wheel.sh pypi.org files.pythonhosted.org "$VERSION" "$DIST"
+        # With its dependencies from PyPI's index, as a user's install takes them.
+        pip install "$DIST"/*.whl
     
     - name: Run smoke tests
       run: python tests/smoke.py

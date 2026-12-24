@@ -1,11 +1,11 @@
-"""Tests for the entry points in scripts/."""
+"""Tests for the entry points in scripts/, and for util/keepalive.py."""
 
 import importlib
 import runpy
 from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -288,6 +288,31 @@ def test_sleep_waits_for_midnight_unless_told_otherwise(
         + sleep_until.call_args.kwargs["max_wait"]
     )
     assert f"{latest:%H:%M}" == "00:00"
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_keepalive_leaves_off_what_a_person_switched_off(
+    monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    """Enable the active and paused workflows, and fail when GitHub refuses one."""
+    # PyGithub answers a refusal with False and raises nothing.
+    calls = {
+        state: MagicMock(return_value=not refused)
+        for state in ("active", "disabled_inactivity", "disabled_manually")
+    }
+    monkeypatch.setenv("GITHUB", "test-token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    failure = pytest.raises(SystemExit, match="active, disabled_inactivity")
+
+    with patch("github.Github") as client, failure if refused else nullcontext():
+        client.return_value.get_repo.return_value.get_workflows.return_value = [
+            SimpleNamespace(name=state, state=state, enable=call)
+            for state, call in calls.items()
+        ]
+        runpy.run_path("util/keepalive.py")
+
+    enabled = [state for state, call in calls.items() if call.called]
+    assert enabled == ["active", "disabled_inactivity"]
 
 
 def test_update_api_import_has_no_runtime_state() -> None:

@@ -1,5 +1,6 @@
 """Tests for the Workflow module."""
 
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -12,15 +13,51 @@ from hyperdrive.Workflow import Flow
 flow = Flow()
 now = datetime.now(UTC)
 
+WORKFLOWS = {
+    path.stem: yaml.safe_load(path.read_text(encoding="utf-8"))
+    for path in sorted(Path(".github/workflows").glob("*.yml"))
+}
+# PyYAML reads the key `on` as the boolean True.
+SCHEDULED = [
+    name for name, workflow in WORKFLOWS.items() if "schedule" in workflow[True]
+]
 
-@pytest.mark.parametrize("name", ["optimize", "predict"])
-def test_runs_with_an_order_step_never_overlap(name: str) -> None:
-    """A late or manual run waits for the one in progress, and cancels nothing."""
-    workflow = yaml.safe_load(Path(f".github/workflows/{name}.yml").read_text())
-    assert workflow["concurrency"] == {
-        "group": "${{ github.workflow }}",
-        "cancel-in-progress": False,
-    }
+
+@pytest.mark.parametrize("name", [*SCHEDULED, "release"])
+def test_runs_never_overlap(name: str) -> None:
+    """A late or manual run waits for the one in progress, and cancels nothing.
+
+    Two runs would place the same orders, share one API rate limit, or write the
+    same files. Two releases could give the older commit the higher version.
+    """
+    concurrency = WORKFLOWS[name]["concurrency"]
+    # Either way, one group for the whole workflow
+    assert concurrency["group"] in {"${{ github.workflow }}", name}
+    assert concurrency["cancel-in-progress"] is False
+
+
+def test_every_waiting_release_is_kept() -> None:
+    """By default a newer run replaces the waiting one, and it may publish nothing."""
+    assert WORKFLOWS["release"]["concurrency"]["queue"] == "max"
+
+
+@pytest.mark.parametrize("name", SCHEDULED)
+def test_scheduled_minutes_are_in_range(name: str) -> None:
+    """GitHub accepts a step like */90 and starts the job every hour instead."""
+    for schedule in WORKFLOWS[name][True]["schedule"]:
+        minutes = schedule["cron"].split()[0]
+        assert all(int(number) < 60 for number in re.findall(r"\d+", minutes))
+
+
+def test_actions_are_pinned_to_a_commit() -> None:
+    """A tag can move to other code, so only this repository's actions have no hash."""
+    files = Path(".github").glob("*/**/*.yml")
+    text = "\n".join(path.read_text(encoding="utf-8") for path in files)
+    uses = set(re.findall(r"uses: (\S+)", text))
+    pinned = {name for name in uses if re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", name)}
+    assert uses - pinned == {"./.github/actions/setup", "./.github/workflows/test.yml"}
+    # Only the setup action names this one, so its file was read too.
+    assert "astral-sh/setup-uv" in {name.split("@")[0] for name in pinned}
 
 
 class TestWorkFlow:

@@ -37,17 +37,11 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ github.head_ref }}
-        token: ${{ secrets.GITHUB_TOKEN }}
+        # No write token on disk while the dependencies run
+        persist-credentials: false
     
-    - name: Set up Python
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    
-    - name: Install uv
-      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - name: Set up Python and uv
+      uses: ./.github/actions/setup
     
     - name: Install dependencies
       run: make ci
@@ -56,12 +50,15 @@ jobs:
       run: make qr
     
     - name: Commit if changed
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         git config user.name "github-actions[bot]"
         git config user.email "github-actions[bot]@users.noreply.github.com"
         git add assets/
         if ! git diff --cached --quiet; then
           git commit -m "Update QR codes"
+          gh auth setup-git
           git push
         fi
 
@@ -98,15 +95,8 @@ jobs:
         BRANCH_HISTORY: compare
         INITIAL_VERSION: 1.0.0
     
-    - name: Set up Python
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    
-    - name: Install uv
-      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - name: Set up Python and uv
+      uses: ./.github/actions/setup
     
     - name: Calculate PyPI version
       id: set-version
@@ -138,16 +128,24 @@ jobs:
       uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
       with:
         repository-url: https://test.pypi.org/legacy/
+        # A rerun builds the same commit under the same version again
+        skip-existing: true
         # Uses OIDC trusted publishing - configure at:
         # https://test.pypi.org/manage/account/publishing/
     
     - name: Comment version info on PR
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        OLD_TAG: ${{ steps.version.outputs.old_tag }}
+        NEW_TAG: ${{ steps.version.outputs.new_tag }}
+        PART: ${{ steps.version.outputs.part }}
+        PYPI_VERSION: ${{ steps.set-version.outputs.pypi_version }}
       with:
         script: |
-          const oldTag = '${{ steps.version.outputs.old_tag }}' || 'none';
-          const newTag = '${{ steps.version.outputs.new_tag }}';
-          const part = '${{ steps.version.outputs.part }}';
+          const oldTag = process.env.OLD_TAG || 'none';
+          const newTag = process.env.NEW_TAG;
+          const part = process.env.PART;
+          const pypiVersion = process.env.PYPI_VERSION;
           
           // Extract base version (remove -rc.X suffix for display)
           const baseVersion = newTag.replace(/-rc\.\d+$/, '');
@@ -157,7 +155,7 @@ jobs:
           - **Current version:** \`${oldTag}\`
           - **Bump type:** \`${part}\`
           - **Release version:** \`${baseVersion}\`
-          - **TestPyPI version:** \`${newTag}\`
+          - **TestPyPI version:** \`${pypiVersion}\`
           
           When this PR is merged, version will be bumped to \`${baseVersion}\`.
           
@@ -176,18 +174,7 @@ jobs:
           );
           
           if (botComment) {
-            // Check if version info changed by comparing release version and bump type
-            const oldVersionMatch = botComment.body.match(/Release version:\*\* `([^`]+)`/);
-            const oldBumpMatch = botComment.body.match(/Bump type:\*\* `([^`]+)`/);
-            const oldReleaseVersion = oldVersionMatch ? oldVersionMatch[1] : '';
-            const oldBumpType = oldBumpMatch ? oldBumpMatch[1] : '';
-            
-            if (oldReleaseVersion === baseVersion && oldBumpType === part) {
-              console.log('Version info unchanged, skipping comment update');
-              return;
-            }
-            
-            // Update existing comment
+            // Every run publishes a new TestPyPI version
             await github.rest.issues.updateComment({
               comment_id: botComment.id,
               owner: context.repo.owner,
@@ -216,14 +203,8 @@ jobs:
       with:
         persist-credentials: false
     
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    
-    - name: Install uv
-      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - name: Set up Python and uv
+      uses: ./.github/actions/setup
     
     - name: Install dependencies from PyPI
       run: |
@@ -233,55 +214,13 @@ jobs:
         pip install --require-hashes -r "$RUNNER_TEMP/requirements.txt"
     
     - name: Install from TestPyPI
+      env:
+        VERSION: ${{ needs.version.outputs.pypi_version }}
       run: |
-        NAME="${{ github.event.repository.name }}"
-        VERSION="${{ needs.version.outputs.pypi_version }}"
-        MAX_ATTEMPTS=40
-        SLEEP_SECONDS=15
-        RELEASE_JSON="$RUNNER_TEMP/release.json"
         DIST="$RUNNER_TEMP/testpypi"
-
-        # Read this version's own JSON page instead of the project's simple
-        # index. The CDN can serve a simple index from before the upload for
-        # over 10 minutes: three alkalescent/silicon pull request runs on
-        # 2026-11-25 saw one such page on all 40 attempts. This job is the
-        # first to request its version's page, after the upload, so no edge
-        # holds an older copy of it. Only a 404 is retried; any other status
-        # fails at once.
-        for i in $(seq 1 $MAX_ATTEMPTS); do
-          STATUS=$(curl -sS -o "$RELEASE_JSON" -w '%{http_code}' \
-            "https://test.pypi.org/pypi/${NAME}/${VERSION}/json")
-          if [ "$STATUS" = 200 ]; then
-            echo "Found ${NAME} ${VERSION} on attempt $i"
-            break
-          fi
-          if [ "$STATUS" != 404 ]; then
-            echo "TestPyPI returned HTTP $STATUS for ${NAME} ${VERSION}"
-            exit 1
-          fi
-          if [ "$i" = "$MAX_ATTEMPTS" ]; then
-            echo "Timed out after $((MAX_ATTEMPTS * SLEEP_SECONDS)) seconds"
-            exit 1
-          fi
-          echo "Attempt $i/$MAX_ATTEMPTS: not on TestPyPI yet, waiting ${SLEEP_SECONDS}s..."
-          sleep $SLEEP_SECONDS
-        done
-
-        # The page lists one wheel. Check its SHA-256, then install it from a
-        # local directory so pip still matches the name and version.
-        WHEEL_INFO=$(jq -er '[.urls[] | select(.packagetype == "bdist_wheel")]
-          | if length == 1 then .[0] | "\(.url) \(.digests.sha256)"
-            else error("expected one wheel, found \(length)") end' "$RELEASE_JSON")
-        read -r URL SHA256 <<< "$WHEEL_INFO"
-        case "$URL" in
-          https://test-files.pythonhosted.org/packages/*) ;;
-          *) echo "Unexpected wheel URL: $URL"; exit 1 ;;
-        esac
-        mkdir -p "$DIST"
-        WHEEL="$DIST/${URL##*/}"
-        curl -fsSL --retry 3 -o "$WHEEL" "$URL"
-        echo "$SHA256  $WHEEL" | sha256sum -c -
-        pip install --no-deps --no-index --find-links "$DIST" "${NAME}==${VERSION}"
+        bash util/fetch_wheel.sh test.pypi.org test-files.pythonhosted.org "$VERSION" "$DIST"
+        # From a local directory, so pip still matches the name and version.
+        pip install --no-deps --no-index --find-links "$DIST" "${GITHUB_REPOSITORY#*/}==$VERSION"
     
     - name: Run smoke tests
       run: python tests/smoke.py
@@ -301,14 +240,8 @@ jobs:
         fetch-depth: 0  # Full history needed for hatch-vcs
         persist-credentials: false
 
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - name: Set up Python and uv
+      uses: ./.github/actions/setup
 
     - name: Build wheel
       run: uv build --wheel --out-dir "$RUNNER_TEMP/dist"
@@ -350,15 +283,8 @@ jobs:
         fetch-depth: 0  # Full history needed for hatch-vcs
         persist-credentials: false
 
-    - name: Set up Python
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-
-    - name: Install uv
-      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - name: Set up Python and uv
+      uses: ./.github/actions/setup
 
     - name: Refuse an untagged build
       run: |
@@ -390,12 +316,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - uses: ./.github/actions/setup
     - run: make ci
     - name: Import update_api
       # main() runs only under __main__, so the import builds no clients.
@@ -432,12 +353,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - uses: ./.github/actions/setup
     - run: make ci
     - name: Update indices
       env:
@@ -460,12 +376,7 @@ jobs:
       OHLC_WORKER_TIMEOUT_SECONDS: 300
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - uses: ./.github/actions/setup
     - run: make ci
     - name: Update OHLC
       env:
@@ -486,12 +397,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - uses: ./.github/actions/setup
     - run: make ci
     - name: Decrypt scripts
       env:
@@ -516,12 +422,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - uses: ./.github/actions/setup
     - run: make ci
     - name: Decrypt scripts
       env:
@@ -546,12 +447,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - uses: ./.github/actions/setup
     - run: make ci
     - name: Create visualization
       env:
@@ -568,12 +464,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - uses: ./.github/actions/setup
     - run: make ci
     - name: Decrypt scripts
       env:
@@ -600,12 +491,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - uses: ./.github/actions/setup
     - run: make ci
     - name: Update API
       env:
@@ -626,12 +512,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
+    - uses: ./.github/actions/setup
     - run: make ci
     - name: Execute order
       env:
