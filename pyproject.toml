@@ -40,28 +40,37 @@ dependencies = [
     # use was saved by 1.5.0. Raise this together with a newly trained model.
     "autogluon>=1.3.0,<1.6",
     "selenium>=4.27.1",
-    "gspread",
-    "requests",
+    "gspread>=6.2.1",
+    "requests>=2.32.5",
 ]
 
 [dependency-groups]
+# Every entry has a version, since Renovate skips one without, also when a
+# security alert names it.
 dev = [
-    "pytest",
-    "pytest-cov",
-    "pytest-xdist",
-    "ordered-set",
-    "ruff",
-    "moto",
-    "pytest-mock",
-    "responses",
-    "freezegun",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.9.0",
+    "ordered-set>=4.1.0",
+    # Exact versions: a new ruff can restyle code that make lint checks, and a
+    # new ty can report new findings, so each arrives as its own update instead
+    # of riding along with a lock file refresh.
+    "ruff==0.17.7",
+    "moto>=5.2.7",
+    "pytest-mock>=3.17.0",
+    "responses>=0.26.3",
+    "freezegun>=1.5.5",
     {include-group = "qr"},
     {include-group = "keepalive"},
-    "ty",
+    "ty==1.4.0",
+    # The range above still lets AutoGluon move: an update of a package it caps,
+    # such as pyarrow, takes it back to 1.3.1. This pin holds uv.lock, and with
+    # it the scheduled jobs, at the version that saved the model.
+    "autogluon==1.5.0",
 ]
 # Only the QR and Keep Alive jobs install these, next to the main dependencies.
-qr = ["qrcode[pil]"]
-keepalive = ["PyGithub"]
+qr = ["qrcode[pil]>=8.2"]
+keepalive = ["PyGithub>=2.11.0"]
 
 [project.urls]
 Homepage = "https://github.com/alkalescent/hyperdrive"
@@ -77,6 +86,11 @@ source = "vcs"
 
 [tool.hatch.build.hooks.vcs]
 version-file = "hyperdrive/_version.py"
+
+[tool.uv]
+# uv locks no release younger than this, the wait Renovate gives an update
+# (renovate.json). A frozen install takes the lock file as it is.
+exclude-newer = "7 days"
 
 [tool.ruff]
 target-version = "py311"

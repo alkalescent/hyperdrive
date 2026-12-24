@@ -13,9 +13,16 @@ jobs:
     name: Test
     uses: ./.github/workflows/test.yml
 
+  # A merge whose commit message holds [skip release] runs the tests and stops:
+  # no tag, no PyPI upload, no GitHub release. Renovate's lock file and action
+  # updates carry it, since they leave the package and its dependency ranges as
+  # they were. The tag action's own #none would not do: it reads every commit
+  # since the last tag, so the next merge would skip its bump and Publish PyPI
+  # would upload the existing version again.
   version:
     name: Version
     needs: test
+    if: ${{ !contains(github.event.head_commit.message, '[skip release]') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write  # Needed to push the version tag

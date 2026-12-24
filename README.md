@@ -292,6 +292,7 @@ hyperdrive/
 ├── .github/workflows/       # CI/CD pipelines
 │   ├── pr.yml              # PR checks + TestPyPI
 │   ├── release.yml         # Release + PyPI
+│   ├── renovate.yml        # Dependency updates
 │   ├── test.yml            # Reusable test workflow
 │   └── *.yml               # Data collection jobs
 └── pyproject.toml          # Project configuration
@@ -359,6 +360,18 @@ Run smoke tests:
 ```bash
 make smoke
 ```
+
+## 🔄 Dependencies
+
+[Renovate](https://docs.renovatebot.com/) keeps the packages and the GitHub Actions current. `.github/workflows/renovate.yml` runs it daily, after each run that passes on one of its branches, and on dispatch. It uses a GitHub App's token (the secrets `RENOVATE_APP_ID` and `RENOVATE_APP_PRIVATE_KEY`), and ends with a notice until both exist. `renovate.json` holds the rules:
+
+- **Schedule**: pull requests open on the 1st of the month (UTC), and rebase and merge on any day
+- **Release Age**: a release waits 7 days, also in a lock refresh (`exclude-newer` in `pyproject.toml`)
+- **Renovate Merges**: minor, patch, and digest updates in one pull request, and those of ruff and ty each in its own, once every check passes
+- **A Person Merges**: majors, AutoGluon, Python's next minor, and the monthly `uv.lock` refresh, which moves the packages behind the model (numpy, pandas, ray, and scikit-learn among them)
+- **Retraining**: AutoGluon refuses a model that another version saved, so its update needs a model trained under the new version. The jobs that train skip Renovate's branches, so test AutoGluon and the lock refresh on a branch of another name
+- **Checks**: Test, Smoke Fresh Install, Release Build, and Script Imports. The jobs that hold credentials skip Renovate's branches
+- **Releases**: an update's commit ends with `[skip release]`, so merging it publishes no version. AutoGluon and Python change what the package requires, so their updates release. Security updates release a patch, and need the repository's Dependabot alerts on
 
 ## 📊 Data Collection
 
