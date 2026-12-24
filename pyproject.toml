@@ -22,7 +22,7 @@ dependencies = [
     "scipy>=1.15.3",
     # scikit-learn 1.8.0 raises LinAlgError where 1.7 warned on a class whose
     # covariance is not full rank, so run_classifiers fails at its QDA step.
-    "scikit-learn>=1.6.1,<1.8",
+    "scikit-learn>=1.6.1,<1.10",
     "cryptography>=44.0.3",
     "python-binance>=1.0.28",
     # Broker.py imports pyotp, which robin-stocks also requires. pyotp 2.12.0 to
