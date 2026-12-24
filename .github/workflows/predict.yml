@@ -53,7 +53,22 @@ jobs:
       - name: Sleep until 00:00 UTC
         run: uv run --frozen --no-dev python scripts/sleep.py 00:00
 
+      # After the wait, because the run before this one may have saved it by then.
+      # A start or a re-run by hand always predicts, and so does a run that cannot
+      # read when the signal was saved.
+      - name: Check for a saved signal
+        id: signal
+        if: github.event_name == 'schedule' && github.run_attempt == 1
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+        run: uv run --frozen --no-dev python scripts/check_signal.py
+
       - name: Predict signal
+        if: steps.signal.outputs.saved != 'true'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -67,6 +82,7 @@ jobs:
         run: uv run --frozen --no-dev python encrypted/predict_signal.py
 
       - name: Execute order
+        if: steps.signal.outputs.saved != 'true'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

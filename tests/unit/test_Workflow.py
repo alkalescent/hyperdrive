@@ -41,6 +41,27 @@ def test_every_waiting_release_is_kept() -> None:
     assert WORKFLOWS["release"]["concurrency"]["queue"] == "max"
 
 
+def test_a_saved_signal_ends_a_planned_run() -> None:
+    """Look once the wait is over, and then neither predict, alert, nor order."""
+    steps = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
+    *_, sleep, check, predict, order = steps
+    assert "scripts/sleep.py" in sleep["run"]
+    assert "scripts/check_signal.py" in check["run"]
+    assert "encrypted/predict_signal.py" in predict["run"]
+    assert "scripts/execute_order.py" in order["run"]
+    for step in (predict, order):
+        assert step["if"] == f"steps.{check['id']}.outputs.saved != 'true'"
+
+    # A start or a re-run by hand never looks, and an error leaves no answer.
+    assert check["if"] == "github.event_name == 'schedule' && github.run_attempt == 1"
+    assert check["continue-on-error"] is True
+    # It looks where the prediction saves, and gets none of the other secrets.
+    names = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION")
+    assert check["env"] == {
+        name: predict["env"][name] for name in (*names, "S3_BUCKET")
+    }
+
+
 @pytest.mark.parametrize("name", SCHEDULED)
 def test_scheduled_minutes_are_in_range(name: str) -> None:
     """GitHub accepts a step like */90 and starts the job every hour instead."""
