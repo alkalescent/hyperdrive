@@ -157,24 +157,21 @@ class Store:
             key: S3 key to download.
 
         Raises:
-            ClientError: If the key does not exist in S3.
+            ClientError: If S3 does not store the key or refuses the request.
         """
+        self.finder.make_path(key)
+        # Written beside the local copy, which a failed download leaves whole.
+        part = f"{key}.{os.getpid()}.{threading.get_ident()}.part"
         try:
-            self.finder.make_path(key)
-            with open(key, "wb") as file:
-                bucket = self.get_bucket()
-                s3_key = key.replace("\\", "/")
-                bucket.download_fileobj(s3_key, file)
-        except ClientError as e:
-            print(f"{key} does not exist in S3.")
-            os.remove(key)
-            raise e
-        except BaseException:
-            # Remove the partly written file, so the next read downloads the
-            # key again instead of taking the partial file as the stored data.
-            if os.path.exists(key):
-                os.remove(key)
+            with open(part, "wb") as file:
+                self.get_bucket().download_fileobj(key.replace("\\", "/"), file)
+            os.replace(part, key)
+        except ClientError as error:
+            print(f"S3 returned {error.response['Error']['Code']} for {key}.")
             raise
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
 
     def download_dir(self, path: str) -> None:
         """Download all files in an S3 directory.
@@ -184,6 +181,7 @@ class Store:
 
         Raises:
             ValueError: If a listed key resolves outside the working directory.
+            ClientError: If a listed key cannot be downloaded.
         """
         keys = self.get_keys(path)
         # Listed keys come from the bucket and become local paths, so check
@@ -195,7 +193,8 @@ class Store:
                     f"S3 key {key!r} resolves outside the working directory"
                 )
         with ThreadPoolExecutor() as executor:
-            list(executor.map(self.key_exists, keys, [True] * len(keys)))
+            # Consume the iterator so a failed download raises.
+            list(executor.map(self.download_file, keys))
 
     def copy_object(self, src: str, dst: str) -> None:
         """Copy an object within S3.

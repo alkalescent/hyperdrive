@@ -188,12 +188,17 @@ def _complete_flag(value: Any) -> bool:
 
 
 def _json(response: Response, context: str) -> dict[str, Any]:
-    """Validate an HTTP response and decode a JSON object."""
+    """Validate an HTTP response and decode a JSON object.
+
+    A failure names the context and the status. The text of a requests error
+    includes the URL, and a node URL carries its access token.
+    """
+    if not response.ok:
+        raise RewardProviderError(f"{context} failed: HTTP {response.status_code}")
     try:
-        response.raise_for_status()
         payload = response.json()
-    except (requests.RequestException, ValueError) as error:
-        raise RewardProviderError(f"{context} failed: {error}") from error
+    except ValueError:
+        raise RewardProviderError(f"{context} failed: the body is not JSON") from None
     if not isinstance(payload, dict):
         raise RewardProviderError(f"{context} returned a non-object response")
     return payload
@@ -376,7 +381,10 @@ class BeaconNode:
         try:
             response = self.session.get(f"{self.url}{path}", timeout=C.API_TIMEOUT)
         except requests.RequestException as error:
-            raise RewardProviderError(f"QuickNode request failed: {error}") from error
+            # The error text includes the URL and so the node's access token
+            raise RewardProviderError(
+                f"QuickNode request failed for {path}: {type(error).__name__}"
+            ) from None
         if allow_missing and response.status_code == 404:
             return None
         return _json(response, f"QuickNode request for {path}")

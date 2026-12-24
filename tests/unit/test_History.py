@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from hyperdrive import Constants as C
 from hyperdrive.History import Historian
@@ -70,6 +71,24 @@ class TestHistorian:
         assert isinstance(stats, pd.Series)
         assert "Sortino Ratio" in stats
 
+    @pytest.mark.filterwarnings("error::FutureWarning")
+    def test_optimize_portfolio_keeps_an_unchanged_top_symbol(self) -> None:
+        """Test that a period with the same top symbol places no order."""
+        prices = pd.DataFrame(
+            {"AAPL": [100.0, 125, 150, 150], "META": [50.0, 50, 50, 200]},
+            index=pd.date_range("2025-01-01", periods=4),
+        )
+
+        portfolio = hist.optimize_portfolio(
+            prices, lambda price: price, 1, "day", init_cash=250
+        )
+
+        assert portfolio.assets().to_dict("list") == {
+            "AAPL": [2.5, 2.5, 2.5, 0],
+            "META": [0, 0, 0, 1.875],
+        }
+
+    @pytest.mark.filterwarnings("error::FutureWarning")
     def test_fill(self) -> None:
         """Test filling signal gaps with ffill and nearest methods."""
         ffill = hist.fill(arr)
@@ -79,21 +98,8 @@ class TestHistorian:
 
     def test_unfill(self) -> None:
         """Test reversing filled signals back to sparse form."""
-        result_fs = hist.unfill(fs)
-        result_ns = hist.unfill(ns)
-        # Check lengths match
-        assert len(result_fs) == len(unfilled_fs)
-        assert len(result_ns) == len(unfilled_ns)
-        # Check first elements (always kept)
-        assert result_fs[0] == unfilled_fs[0]
-        assert result_ns[0] == unfilled_ns[0]
-        # Check absent positions match
-        assert all(
-            type(r) is type(e) for r, e in zip(result_fs, unfilled_fs, strict=True)
-        )
-        assert all(
-            type(r) is type(e) for r, e in zip(result_ns, unfilled_ns, strict=True)
-        )
+        assert hist.unfill(fs) == unfilled_fs
+        assert hist.unfill(ns) == unfilled_ns
 
     def test_get_optimal_signals(self) -> None:
         """Test generating optimal trading signals from prices."""
@@ -118,11 +124,15 @@ class TestHistorian:
         assert np.mean(y_train) == 0.5
 
     def test_run_classifiers(self) -> None:
-        """Test running multiple ML classifiers."""
-        X_train, X_test, y_train, y_test = hist.undersample(X, y)[:4]
-        clfs = hist.run_classifiers(X_train, X_test, y_train, y_test)
-        for _, clf in clfs:
-            assert "score" in clf
+        """Test every classifier that does not overfit comes back, best first."""
+        X_train, _, y_train, _ = hist.undersample(X, y)[:4]
+
+        # scored on the rows it was fitted on, no classifier can look overfit
+        clfs = hist.run_classifiers(X_train, X_train, y_train, y_train)
+
+        scores = [clf["score"] for _, clf in clfs]
+        assert len(scores) == 10
+        assert scores == sorted(scores, reverse=True)
 
     def test_optimize_portfolio_with_time_column(self) -> None:
         """Test optimize_portfolio with TIME column in data (line 53)."""

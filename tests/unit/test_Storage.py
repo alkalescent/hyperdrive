@@ -34,10 +34,14 @@ def aws_credentials() -> None:
 
 
 @pytest.fixture
-def mock_s3(aws_credentials: None) -> Any:
+def mock_s3(
+    aws_credentials: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Any:
     """Create a mock S3 environment using moto."""
     from unittest.mock import patch
 
+    # Keys download to relative paths, which must not land in the checkout.
+    monkeypatch.chdir(tmp_path)
     with mock_aws():
         # Create the S3 bucket
         conn = boto3.resource("s3", region_name="us-east-1")
@@ -181,18 +185,11 @@ class TestStore:
         assert store.key_exists("non_existent_file.txt") is False
 
     def test_download_file(self, store: Store, s3_bucket: Any, tmp_path: Path) -> None:
-        """Test downloading a file from S3."""
-        download_path = tmp_path / "data" / "symbols.csv"
+        """Test a key is saved under the same relative path."""
+        store.download_file("data/symbols.csv")
 
-        # Should not exist locally yet
-        assert not download_path.exists()
-
-        # Download the file
-        s3_key = os.path.relpath(download_path, tmp_path).replace(os.sep, "/")
-        store.download_file(s3_key)
-
-        # Note: In the real Store, this would create the file locally
-        # For unit tests, we verify the S3 interaction worked
+        saved = tmp_path / "data" / "symbols.csv"
+        assert saved.read_bytes() == b"Symbol,Name\nAAPL,Apple"
 
     def test_download_file_not_found(
         self, store: Store, s3_bucket: Any, tmp_path: Path
@@ -201,24 +198,40 @@ class TestStore:
         with pytest.raises(ClientError):
             store.download_file("non_existent_file.txt")
 
-    def test_download_file_error_removes_partial_file(
-        self, store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("local", [{}, {"prices.csv": "old"}], ids=["new", "old"])
+    @pytest.mark.parametrize(
+        "error",
+        [
+            EndpointConnectionError(endpoint_url="https://s3.amazonaws.com"),
+            ClientError({"Error": {"Code": "403"}}, "HeadObject"),
+            ClientError({"Error": {"Code": "404"}}, "HeadObject"),
+        ],
+        ids=["offline", "refused", "missing"],
+    )
+    def test_failed_download_changes_no_local_file(
+        self,
+        store: Store,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        error: Exception,
+        local: dict[str, str],
     ) -> None:
-        """Test a failed download removes the partly written local file."""
-        path = tmp_path / "partial.csv"
+        """Test a failed download keeps the local copy and leaves no partial file."""
+        for name, text in local.items():
+            (tmp_path / name).write_text(text)
 
         def fail(key: str, file: Any) -> None:
             file.write(b"Time,Open\n2026-01-01,1.0\n")
-            raise EndpointConnectionError(endpoint_url="https://s3.amazonaws.com")
+            raise error
 
         bucket = MagicMock()
         bucket.download_fileobj.side_effect = fail
         monkeypatch.setattr(store, "get_bucket", MagicMock(return_value=bucket))
 
-        with pytest.raises(EndpointConnectionError):
-            store.download_file(str(path))
+        with pytest.raises(type(error)):
+            store.download_file("prices.csv")
 
-        assert not path.exists()
+        assert {path.name: path.read_text() for path in tmp_path.iterdir()} == local
 
     def test_delete_objects(self, store: Store, s3_bucket: Any) -> None:
         """Test deleting objects from S3."""
@@ -290,21 +303,41 @@ class TestStore:
         # File was just created, so delta should be small
         assert delta.total_seconds() < 10
 
-    def test_key_exists_with_download(self, store: Store, s3_bucket: Any) -> None:
-        """Test key_exists with download=True (line 58)."""
-        # Key exists and should download
+    def test_key_exists_with_download(
+        self, store: Store, s3_bucket: Any, tmp_path: Path
+    ) -> None:
+        """Test key_exists with download=True saves the key it finds."""
         result = store.key_exists("data/symbols.csv", download=True)
         assert result is True
+        assert (tmp_path / "data" / "symbols.csv").exists()
 
     def test_key_exists_download_not_found(self, store: Store, s3_bucket: Any) -> None:
         """Test key_exists with download=True for non-existent file."""
         result = store.key_exists("non_existent.txt", download=True)
         assert result is False
 
-    def test_download_dir(self, store: Store, s3_bucket: Any) -> None:
-        """Test downloading a directory from S3."""
-        # Should not raise
+    def test_download_dir(self, store: Store, s3_bucket: Any, tmp_path: Path) -> None:
+        """Test every key under the prefix is saved, and no other key."""
+        s3_bucket.put_object(Key="data/ohlc/AAPL.csv", Body=b"Time,Open\n")
+
         store.download_dir("data/")
+
+        saved = [
+            path.relative_to(tmp_path).as_posix()
+            for path in tmp_path.rglob("*")
+            if path.is_file()
+        ]
+        assert sorted(saved) == ["data/ohlc/AAPL.csv", "data/symbols.csv"]
+
+    def test_download_dir_raises_for_a_file_it_cannot_fetch(
+        self, store: Store, s3_bucket: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a partial directory, such as half a model, is not taken as whole."""
+        listed = ["data/symbols.csv", "data/deleted_since.csv"]
+        monkeypatch.setattr(store, "get_keys", lambda path: listed)
+
+        with pytest.raises(ClientError):
+            store.download_dir("data/")
 
     def test_download_dir_rejects_key_outside_working_dir(
         self,

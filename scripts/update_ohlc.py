@@ -10,6 +10,12 @@ from hyperdrive.Constants import PathFinder
 from hyperdrive.DataSource import AlpacaData, Indices, MarketData, Polygon
 
 DEFAULT_WORKER_TIMEOUT_SECONDS = 60 * 60
+# A long weekend leaves three days without bars, and a window without bars
+# counts as a failure for every stock.
+DEFAULT_TIMEFRAME = "5d"
+# Alpaca sends years of daily prices for a coin in one request, so each run also
+# replaces older rows that are wrong or missing.
+ALPACA_CRYPTO_TIMEFRAME = "2y"
 
 
 def _limit_symbols(symbols: list[str], env_name: str) -> list[str]:
@@ -57,16 +63,16 @@ def _update_symbol(
     index: int,
     total: int,
     counter: Any,
+    timeframe: str = DEFAULT_TIMEFRAME,
 ) -> None:
     """Update one symbol and report its result."""
     label = f"[{source.provider} {index}/{total}] {api_symbol}"
     started = monotonic()
     print(f"{label}: starting", flush=True)
     try:
-        timeframe = os.environ.get("OHLC_TIMEFRAME") or C.FEW_DAYS
         source.save_ohlc(
             symbol=api_symbol,
-            timeframe=timeframe,
+            timeframe=os.environ.get("OHLC_TIMEFRAME") or timeframe,
             retries=1,
         )
         with counter.get_lock():
@@ -93,13 +99,16 @@ def update_alpc_ohlc(
 ) -> None:
     """Update Alpaca stock and crypto OHLC data inside the worker."""
     alpaca = AlpacaData(paper=C.TEST)
-    symbol_pairs = [(symbol, symbol) for symbol in stock_symbols]
-    symbol_pairs.extend(
-        (symbol, C.ALPC_TO_POLY_CRYPTO.get(symbol, symbol)) for symbol in crypto_symbols
+    scope = [(symbol, symbol, DEFAULT_TIMEFRAME) for symbol in stock_symbols]
+    scope.extend(
+        (symbol, C.ALPC_TO_POLY_CRYPTO.get(symbol, symbol), ALPACA_CRYPTO_TIMEFRAME)
+        for symbol in crypto_symbols
     )
-    total = len(symbol_pairs)
-    for index, (api_symbol, storage_symbol) in enumerate(symbol_pairs, start=1):
-        _update_symbol(alpaca, api_symbol, storage_symbol, index, total, counter)
+    total = len(scope)
+    for index, (api_symbol, storage_symbol, timeframe) in enumerate(scope, start=1):
+        _update_symbol(
+            alpaca, api_symbol, storage_symbol, index, total, counter, timeframe
+        )
 
 
 def _load_symbol_scope() -> tuple[list[str], list[str], list[str]]:

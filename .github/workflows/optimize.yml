@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# Two runs at once could place the same orders twice.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest

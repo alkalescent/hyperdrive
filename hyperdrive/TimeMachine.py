@@ -209,7 +209,9 @@ class TimeTraveller:
         """
         return abs((t1 - t2).total_seconds())
 
-    def sleep_until(self, time: str, tz: tzinfo = UTC) -> None:
+    def sleep_until(
+        self, time: str, tz: tzinfo = UTC, max_wait: timedelta | None = None
+    ) -> None:
         """
         Sleep until the specified time in the given timezone.
 
@@ -218,23 +220,34 @@ class TimeTraveller:
                 A string representing the time to sleep until, e.g., '14:30'.
             tz (tzinfo):
                 The timezone to use for the time, defaults to UTC.
+            max_wait (timedelta | None):
+                Return at once when the time is further away than this.
+                None, the default, waits for as long as it takes.
 
         Returns:
             None: This function does not return anything.
         """
         # time could be "00:00"
-        curr = datetime.now(tz)
-        prev_sched = datetime.combine(curr.date(), self.get_time(time), tz)
-        next_sched = prev_sched + timedelta(days=1)
+        today = datetime.combine(datetime.now(tz).date(), self.get_time(time))
+        # A pytz zone, such as TZ, finds the offset of a day only in localize().
+        localize = getattr(tz, "localize", lambda day: day.replace(tzinfo=tz))
+        # Compare in UTC, because the clocks of a zone skip or repeat an hour.
+        prev_sched, next_sched = (
+            localize(day).astimezone(UTC) for day in (today, today + timedelta(days=1))
+        )
+        curr = datetime.now(UTC)
 
         prev_diff = self.get_diff(curr, prev_sched)
         next_diff = self.get_diff(curr, next_sched)
 
         sched = next_sched if next_diff < prev_diff else prev_sched
+        if max_wait is not None and sched - curr > max_wait:
+            return
+
         diff = self.get_diff(curr, sched) if sched > curr else 0
 
         while diff > 0:
-            curr = datetime.now(tz)
+            curr = datetime.now(UTC)
             diff = self.get_diff(curr, sched) if sched > curr else 0
             sleep(diff)
 

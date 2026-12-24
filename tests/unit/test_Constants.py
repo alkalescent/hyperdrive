@@ -4,6 +4,7 @@ import os
 
 import pytest
 
+from hyperdrive import Constants as C
 from hyperdrive.Constants import PathFinder, get_env_int
 
 finder = PathFinder()
@@ -106,6 +107,18 @@ class TestPathFinder:
             "data", "api", "deposits.json"
         )
 
+    def test_get_headers_path(self) -> None:
+        """Test path to the saved Bitcoin block headers."""
+        assert finder.get_headers_path() == os.path.join(
+            "data", "bitcoin", "headers.bin"
+        )
+
+    def test_get_bitcoin_days_path(self) -> None:
+        """Test path to the table of days that ships with the package."""
+        path = finder.get_bitcoin_days_path()
+        assert os.path.relpath(path, os.path.dirname(C.__file__)) == "bitcoin_days.csv"
+        assert os.path.exists(path)
+
 
 class TestEnvHelpers:
     """Tests for environment variable helper functions."""
@@ -118,10 +131,10 @@ class TestEnvHelpers:
     def test_get_env_int_non_numeric(self, monkeypatch: "pytest.MonkeyPatch") -> None:
         """Test get_env_int with a non-numeric value returns default."""
         monkeypatch.setenv("TEST_INT_VAR", "not_a_number")
-        assert not get_env_int("TEST_INT_VAR")
+        assert get_env_int("TEST_INT_VAR") is None
         assert get_env_int("TEST_INT_VAR", 10) == 10
 
     def test_get_env_int_missing(self) -> None:
         """Test get_env_int with missing variable returns default."""
-        assert not get_env_int("NONEXISTENT_VAR_12345")
+        assert get_env_int("NONEXISTENT_VAR_12345") is None
         assert get_env_int("NONEXISTENT_VAR_12345", 99) == 99

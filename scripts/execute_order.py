@@ -19,6 +19,9 @@ last_two_signals = signals_df[C.SIG].tail(2).to_numpy()
 num_unique_signals = len(set(last_two_signals))
 signal = last_two_signals[-1]
 should_order = num_unique_signals > 1
+# Read before switching trading on: nothing here checks that the last signal is
+# new. A second run on the same signals orders again, and on the same day its row
+# replaces the first order's in the orders file.
 should_order = False  # disable trading
 
 if should_order:
@@ -44,9 +47,9 @@ if should_order:
         order = kr.order(base, quote, side, spend_ratio, test)
         if not test:
             order_id = order["txid"][0]
-            order = kr.get_order(order_id)
-            trades = kr.get_trades(order["trades"])
-            order = kr.standardize_order(order, trades)
+            # Logged at once, so the order can be found if a later step fails.
+            print(f"Order {order_id} placed", flush=True)
+            order = kr.await_order(order_id)
         order["exchange"] = C.KRAKEN
 
     order_df = pd.json_normalize(order)

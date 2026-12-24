@@ -9,9 +9,19 @@ on:
     # 5:00pm EST / 22:00 UTC every day
     # 2 hr before 00:00 UTC
   workflow_dispatch:
+    inputs:
+      emit:
+        description: Send the signal on after saving it
+        type: boolean
+        default: true
 
 permissions:
   contents: read
+
+# A late run and the next one can reach the same midnight. The second waits.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -39,6 +49,14 @@ jobs:
           SALT: ${{ secrets.SALT }}
         run: uv run --frozen --no-dev python util/decrypt.py encrypted/predict_signal.py
 
+      # An empty cache costs a few more messages to the Bitcoin network.
+      - name: Restore block headers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/bitcoin
+          key: bitcoin-headers-${{ github.run_id }}
+          restore-keys: bitcoin-headers-
+
       - name: Sleep until 00:00 UTC
         run: uv run --frozen --no-dev python scripts/sleep.py 00:00
 
@@ -49,10 +67,8 @@ jobs:
           AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
           POLYGON: ${{ secrets.POLYGON }}
-          GLASSNODE: ${{ secrets.GLASSNODE }}
-          RH_USERNAME: ${{ secrets.RH_USERNAME }}
-          GLASSNODE_PASS: ${{ secrets.GLASSNODE_PASS }}
-          EMIT_SECRET: ${{ secrets.EMIT_SECRET }}
+          # A manual run with emit off gets no secret, so its signal stays here.
+          EMIT_SECRET: ${{ (github.event_name != 'workflow_dispatch' || inputs.emit) && secrets.EMIT_SECRET || '' }}
           SALT: ${{ secrets.SALT }}
           RH_PASSWORD: ${{ secrets.RH_PASSWORD }}
         run: uv run --frozen --no-dev python encrypted/predict_signal.py

@@ -33,17 +33,18 @@ jobs:
       - name: Install dependencies
         run: make ci
 
-      - uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
+      # An empty cache costs a few more messages to the Bitcoin network.
+      - name: Restore block headers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          chrome-version: stable
+          path: data/bitcoin
+          key: bitcoin-headers-${{ github.run_id }}
+          restore-keys: bitcoin-headers-
 
       - name: Update indicators
         env:
-          GLASSNODE: ${{ secrets.GLASSNODE }}
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
-          RH_USERNAME: ${{ secrets.RH_USERNAME }}
-          GLASSNODE_PASS: ${{ secrets.GLASSNODE_PASS }}
         run: uv run --frozen --no-dev python scripts/update_indicators.py

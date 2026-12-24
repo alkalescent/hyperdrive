@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import traceback
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -30,6 +31,7 @@ from hyperdrive.Staking import (
 )
 
 BEACON = "https://beacon.test"
+NODE_TOKEN = "node-access-token"
 PUBKEY = "0x" + "ab" * 48
 RECIPIENT = "0x75603aeb09ec1d9849ad31c7d660605999a46834"
 VALIDATOR = 690345
@@ -403,7 +405,7 @@ class TestBeaconNode:
         node = BeaconNode(BEACON)
         with pytest.raises(RewardProviderError, match="not finalized"):
             node.validator(1, VALIDATOR)
-        assert not node.proposer_at(1)
+        assert node.proposer_at(1) is None
 
     @responses.activate
     @pytest.mark.parametrize(
@@ -444,6 +446,50 @@ class TestBeaconNode:
         with pytest.raises(RewardProviderError, match="Malformed proposer"):
             BeaconNode(BEACON).proposer_at(4)
 
+    @responses.activate
+    @pytest.mark.parametrize(
+        ("reply", "message"),
+        [
+            ({"status": 401}, "HTTP 401"),
+            ({"status": 200, "body": "<html>"}, "not JSON"),
+            (
+                {
+                    "body": requests.ConnectionError(
+                        f"Max retries exceeded with url: /{NODE_TOKEN}/eth/v1"
+                    )
+                },
+                "ConnectionError",
+            ),
+        ],
+    )
+    def test_errors_never_show_the_node_token(
+        self,
+        reply: dict[str, Any],
+        message: str,
+        window: RewardWindow,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Name the failure and the path without the URL that holds the token."""
+        slot = BeaconNode.boundary_slot(window.start)
+        path = f"/eth/v1/beacon/states/{slot}/validators/{VALIDATOR}"
+        responses.get(f"{BEACON}/{NODE_TOKEN}{path}", **reply)
+        node = BeaconNode(f"{BEACON}/{NODE_TOKEN}/")
+
+        with pytest.raises(RewardProviderError) as raised:
+            node.validator(slot, VALIDATOR)
+        shown = "".join(traceback.format_exception(raised.value))
+        assert NODE_TOKEN not in shown
+        assert message in str(raised.value)
+        assert path in str(raised.value)
+
+        provider = QuickNodeRewardProvider(
+            VALIDATOR, RECIPIENT, beacon=node, scan=FakeScan(), relays=FakeRelays()
+        )
+        with caplog.at_level(logging.WARNING):
+            assert provider.fetch([window]) == {}
+        assert NODE_TOKEN not in caplog.text
+        assert message in caplog.text
+
 
 class TestEtherscan:
     """Validate Etherscan success classification and paging."""
@@ -471,10 +517,10 @@ class TestEtherscan:
         responses.get(C.ETHERSCAN_URL, json={"status": "0", "result": "NOTOK"})
         responses.get(C.ETHERSCAN_URL, status=500)
         scan = Etherscan("key")
-        assert not scan.call(action="bad")
-        assert not scan.call_scalar(action="bad")
-        assert not Etherscan("").call(action="x")
-        assert not Etherscan("").call_scalar(action="x")
+        assert scan.call(action="bad") is None
+        assert scan.call_scalar(action="bad") is None
+        assert Etherscan("").call(action="x") is None
+        assert Etherscan("").call_scalar(action="x") is None
 
     def test_failed_page_and_nonnumeric_block(
         self, monkeypatch: pytest.MonkeyPatch
@@ -482,10 +528,11 @@ class TestEtherscan:
         """Stop paging on failure and reject a nonnumeric block result."""
         monkeypatch.setattr(C, "ETHERSCAN_FREE_DELAY", 0)
         scan = Etherscan("key")
-        monkeypatch.setattr(scan, "call", lambda **params: None)
-        assert not scan.paged(action="x")
+        pages: list[list[Any] | None] = [[{}] * C.ETHERSCAN_PAGE_SIZE, None]
+        monkeypatch.setattr(scan, "call", lambda **params: pages.pop(0))
+        assert scan.paged(action="x") is None
         monkeypatch.setattr(scan, "call_scalar", lambda **params: "bad")
-        assert not scan.block_by_time(datetime(2026, 8, 1), "after")
+        assert scan.block_by_time(datetime(2026, 8, 1), "after") is None
 
 
 class TestRelayIndex:
@@ -586,7 +633,9 @@ class TestQuickNodeProvider:
         )
         withdrawal_scan = FakeScan([[], [{"validatorIndex": str(VALIDATOR)}]])
         assert make_quick(scan=withdrawal_scan).capital_moved(window, PUBKEY) is True
-        assert not make_quick(scan=FakeScan([None])).capital_moved(window, PUBKEY)
+        for pages in ([None], [[], None]):
+            scan = FakeScan(pages)
+            assert make_quick(scan=scan).capital_moved(window, PUBKEY) is None
 
     def test_capital_clear_controller_and_range_failure(
         self, window: RewardWindow, monkeypatch: pytest.MonkeyPatch
@@ -599,9 +648,8 @@ class TestQuickNodeProvider:
         monkeypatch.setattr(C, "STAKING_CONTROLLERS", RECIPIENT)
         pages = [[], [], [{"to": C.CONSOLIDATION_REQUEST_PREDEPLOY}]]
         assert make_quick(scan=FakeScan(pages)).capital_moved(window, PUBKEY) is True
-        assert not make_quick(scan=FakeScan(bounds=(None, 2))).capital_moved(
-            window, PUBKEY
-        )
+        for scan in (FakeScan(bounds=(None, 2)), FakeScan([[], [], None])):
+            assert make_quick(scan=scan).capital_moved(window, PUBKEY) is None
 
     def test_candidates_filter_direction_time_and_value(
         self, window: RewardWindow
@@ -640,11 +688,14 @@ class TestQuickNodeProvider:
 
     def test_candidate_failures_are_unknown(self, window: RewardWindow) -> None:
         """Reject incomplete ranges, pages, and malformed records."""
-        assert not make_quick(scan=FakeScan(bounds=(None, 2))).candidates(window)
-        assert not make_quick(scan=FakeScan([None])).candidates(window)
-        assert not make_quick(scan=FakeScan([["bad"]])).candidates(window)
-        assert not make_quick(scan=FakeScan([[], [], None])).candidates(window)
-        assert not make_quick(scan=FakeScan([[], [], ["bad"]])).candidates(window)
+        for scan in (
+            FakeScan(bounds=(None, 2)),
+            FakeScan([None]),
+            FakeScan([["bad"]]),
+            FakeScan([[], [], None]),
+            FakeScan([[], [], ["bad"]]),
+        ):
+            assert make_quick(scan=scan).candidates(window) is None
 
     def test_execution_uses_relay_coinbase_and_final_transfer(
         self, window: RewardWindow, monkeypatch: pytest.MonkeyPatch

@@ -1,21 +1,25 @@
 """Unit tests for DataSource module with mocked APIs.
 
 This test file mocks all external API calls to Polygon, Alpaca,
-Glassnode, and LaborStats for fast, deterministic, offline testing.
+LaborStats, Bitview, and the Bitcoin network for fast, deterministic, offline
+testing.
 """
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
+import numpy as np
 import pandas as pd
 import pytest
 import responses
 
 from hyperdrive import Constants as C
-from hyperdrive.FileOps import FileReader
+from hyperdrive.Bitcoin import HeaderClient, HeaderError
+from hyperdrive.FileOps import FileReader, FileWriter
 
 # ============================================================
 # Sample Test Data
@@ -25,6 +29,22 @@ SAMPLE_SYMBOLS = pd.DataFrame(
     {
         C.SYMBOL: ["AAPL", "AMZN", "GOOGL", "META", "NFLX"],
         C.NAME: ["Apple", "Amazon", "Alphabet", "Meta", "Netflix"],
+    }
+)
+
+# Bitview's reply at 09:00 UTC on 2026-12-22, a day that is still going on, and
+# the chain's length at the end of the last finished days.
+BITVIEW_NOW = datetime(2026, 12, 22, 9, tzinfo=UTC).timestamp()
+SAMPLE_BITVIEW_SOPR = """date,sopr_24h,block_count_cumulative
+2009-01-03,,1
+2026-12-20,1.0240377,980995
+2026-12-21,0.93882245,981113
+2026-12-22,0.94315594,981150
+"""
+SAMPLE_LAST_DAYS = pd.DataFrame(
+    {
+        C.TIME: pd.to_datetime(["2026-12-20", "2026-12-21"]),
+        C.BLOCKS: [980_995, 981_113],
     }
 )
 
@@ -119,6 +139,16 @@ def nasdaq_ndx_payload(
     }
 
 
+# 144 blocks a day. Block 840,000, which halves the reward, is the last of the
+# 500th day, and the difficulty doubles for the last ten.
+SAMPLE_BITCOIN_DAYS = pd.DataFrame(
+    {
+        C.TIME: pd.date_range("2022-12-08", periods=600, freq="D"),
+        C.BLOCKS: [840_001 + 144 * day for day in range(-499, 101)],
+        C.BITS: [0x1800FFFF] * 590 + [0x177FFF80] * 10,
+    }
+)
+
 SAMPLE_S2F = pd.DataFrame(
     {
         C.TIME: pd.date_range("2020-01-01", periods=100, freq="D"),
@@ -140,6 +170,21 @@ SAMPLE_SOPR = pd.DataFrame(
         C.SOPR: [1.0] * 100,
     }
 )
+
+
+def polygon_bar(utc_time: str) -> SimpleNamespace:
+    """Build one bar as the Polygon client returns it."""
+    start = datetime.fromisoformat(utc_time).replace(tzinfo=UTC)
+    return SimpleNamespace(
+        timestamp=int(start.timestamp() * 1000),
+        open=100.0,
+        high=105.0,
+        low=99.0,
+        close=103.0,
+        volume=1000000.0,
+        vwap=102.0,
+        transactions=500,
+    )
 
 
 # ============================================================
@@ -271,11 +316,22 @@ def polygon(mock_file_ops: dict[str, MagicMock], mock_polygon_client: MagicMock)
 
 @pytest.fixture
 def indices(mock_file_ops: dict[str, MagicMock]) -> Any:
-    """Create Indices instance with mocked dependencies."""
+    """Create an Indices instance with fixed stored and live constituents."""
     from hyperdrive.DataSource import Indices
 
-    with patch.object(Indices, "get_ndx", return_value=SAMPLE_NDX.copy()):
-        idc = Indices()
+    mock_file_ops["reader"].load_csv.return_value = pd.DataFrame(
+        {
+            C.TIME: ["2024-01-01", "2024-01-01", "2024-02-01"],
+            C.SYMBOL: ["AAPL", "MSFT", "MSFT"],
+            C.DELTA: ["+", "+", "-"],
+        }
+    )
+    today = datetime.today().strftime(C.DATE_FMT)
+    live = pd.DataFrame(
+        {C.TIME: [today] * 2, C.SYMBOL: ["AAPL", "NVDA"], C.DELTA: ["+"] * 2}
+    )
+    idc = Indices()
+    with patch.object(idc, "get_latest_ndx", return_value=live):
         yield idc
 
 
@@ -361,48 +417,81 @@ def labor_stats(
 
 
 @pytest.fixture
-def mock_glassnode_api(
-    mock_env_vars: None,
-) -> Generator[responses.RequestsMock, None, None]:
-    """Mock Glassnode API."""
-    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
-        base = "https://api.glassnode.com/v1"
+def bitcoin(mock_file_ops: dict[str, MagicMock]) -> Any:
+    """Create BitcoinData instance with made-up days and no network."""
+    from hyperdrive.DataSource import BitcoinData
 
-        # Mock S2F endpoint
-        rsps.add(
-            responses.GET,
-            f"{base}/metrics/indicators/stock_to_flow_ratio",
-            json=[{"t": 1609459200, "v": 50.0}] * 100,
-        )
-
-        # Mock difficulty ribbon
-        rsps.add(
-            responses.GET,
-            f"{base}/metrics/indicators/difficulty_ribbon",
-            json=[{"t": 1609459200, "o": dict.fromkeys(C.MAs, 100.0)}] * 100,
-        )
-
-        # Mock SOPR
-        rsps.add(
-            responses.GET,
-            f"{base}/metrics/indicators/sopr",
-            json=[{"t": 1609459200, "v": 1.0}] * 100,
-        )
-
-        yield rsps
+    source = BitcoinData()
+    source.reader = mock_file_ops["reader"]
+    source.reader.data_in_timeframe.side_effect = lambda df, col, tf: df
+    source.writer = mock_file_ops["writer"]
+    source.client = MagicMock()
+    source.client.get_days.side_effect = SAMPLE_BITCOIN_DAYS.copy
+    return source
 
 
 @pytest.fixture
-def glassnode(
-    mock_file_ops: dict[str, MagicMock], mock_glassnode_api: responses.RequestsMock
-) -> Any:
-    """Create Glassnode instance with mocked dependencies."""
-    from hyperdrive.DataSource import Glassnode
+def bitview(mock_file_ops: dict[str, MagicMock]) -> Generator[Any, None, None]:
+    """Create Bitview instance with nothing stored and the clock stopped."""
+    from hyperdrive.DataSource import Bitview
 
-    glass = Glassnode()
-    glass.reader = mock_file_ops["reader"]
-    glass.writer = mock_file_ops["writer"]
-    return glass
+    source = Bitview()
+    source.reader = mock_file_ops["reader"]
+    source.reader.load_csv.side_effect = lambda path: pd.DataFrame()
+    source.writer = mock_file_ops["writer"]
+    source.client = MagicMock()
+    source.client.get_days.side_effect = SAMPLE_LAST_DAYS.copy
+    with (
+        patch("hyperdrive.DataSource.time", return_value=BITVIEW_NOW),
+        patch("hyperdrive.DataSource.sleep"),
+    ):
+        yield source
+
+
+# These two belong to the Glassnode client that DataSource.py comments out.
+# @pytest.fixture
+# def mock_glassnode_api(
+#     mock_env_vars: None,
+# ) -> Generator[responses.RequestsMock, None, None]:
+#     """Mock Glassnode API."""
+#     with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+#         base = "https://api.glassnode.com/v1"
+#
+#         # Mock S2F endpoint
+#         rsps.add(
+#             responses.GET,
+#             f"{base}/metrics/indicators/stock_to_flow_ratio",
+#             json=[{"t": 1609459200, "v": 50.0}] * 100,
+#         )
+#
+#         # Mock difficulty ribbon
+#         rsps.add(
+#             responses.GET,
+#             f"{base}/metrics/indicators/difficulty_ribbon",
+#             json=[{"t": 1609459200, "o": dict.fromkeys(C.MAs, 100.0)}] * 100,
+#         )
+#
+#         # Mock SOPR
+#         rsps.add(
+#             responses.GET,
+#             f"{base}/metrics/indicators/sopr",
+#             json=[{"t": 1609459200, "v": 1.0}] * 100,
+#         )
+#
+#         yield rsps
+#
+#
+# @pytest.fixture
+# def glassnode(
+#     mock_file_ops: dict[str, MagicMock], mock_glassnode_api: responses.RequestsMock
+# ) -> Any:
+#     """Create Glassnode instance with mocked dependencies."""
+#     from hyperdrive.DataSource import Glassnode
+#
+#     glass = Glassnode()
+#     glass.reader = mock_file_ops["reader"]
+#     glass.writer = mock_file_ops["writer"]
+#     return glass
 
 
 # ============================================================
@@ -421,15 +510,30 @@ class TestMarketData:
         assert hasattr(market_data, "finder")
         assert hasattr(market_data, "provider")
 
-    def test_try_again_success(self, market_data: Any) -> None:
-        """Test try_again with successful function."""
-        result = market_data.try_again(lambda: 42)
-        assert result == 42
+    def test_try_again_success(
+        self, market_data: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a failed call runs again after the delay, with its own arguments."""
+        waits: list[float] = []
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", waits.append)
+        func = MagicMock(side_effect=[ConnectionError("reset"), 42])
 
-    def test_try_again_failure(self, market_data: Any) -> None:
-        """Test try_again with failing function raises exception."""
+        assert market_data.try_again(func, symbol="AAPL", retries=3, delay=5) == 42
+
+        assert waits == [5]
+        assert func.call_args_list == [call(symbol="AAPL")] * 2
+
+    def test_try_again_failure(
+        self, market_data: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test the last failure is raised once the retries run out."""
+        waits: list[float] = []
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", waits.append)
+
         with pytest.raises(ZeroDivisionError):
-            market_data.try_again(lambda: 1 / 0)
+            market_data.try_again(lambda: 1 / 0, retries=3, delay=5)
+
+        assert waits == [5, 5]
 
     def test_get_symbols(
         self, market_data: Any, mock_file_ops: dict[str, MagicMock]
@@ -575,9 +679,15 @@ class TestIndices:
         assert isinstance(idc, Indices)
 
     def test_get_ndx(self, indices: Any) -> None:
-        """Test getting NDX index constituents."""
+        """Test today's constituents include the live ones."""
         ndx = indices.get_ndx()
-        assert {C.TIME, C.SYMBOL, C.DELTA}.issubset(ndx.columns)
+        assert sorted(ndx[C.SYMBOL]) == ["AAPL", "NVDA"]
+
+    @pytest.mark.parametrize("date", [datetime(2024, 1, 15), "2024-01-15"])
+    def test_get_ndx_on_past_date(self, indices: Any, date: Any) -> None:
+        """Test a past date ignores later changes and the live constituents."""
+        ndx = indices.get_ndx(date=date)
+        assert sorted(ndx[C.SYMBOL]) == ["AAPL", "MSFT"]
 
 
 class TestLatestNdx:
@@ -711,11 +821,33 @@ class TestPolygon:
         assert {C.EX, C.RATIO}.issubset(df.columns)
         mock_polygon_client.list_splits.assert_called()
 
-    def test_get_ohlc(self, polygon: Any, mock_polygon_client: MagicMock) -> None:
-        """Test getting OHLC data from Polygon."""
-        df = polygon.get_ohlc(symbol="AAPL", timeframe="1m")
-        assert {C.TIME, C.OPEN, C.HIGH, C.LOW, C.CLOSE, C.VOL}.issubset(df.columns)
-        mock_polygon_client.get_aggs.assert_called()
+    @pytest.mark.parametrize(
+        ("symbol", "utc_times", "dates"),
+        [
+            # midnight in New York, on each side of the March clock change
+            (
+                "AAPL",
+                ["2024-03-08 05:00", "2024-03-11 04:00"],
+                ["2024-03-08", "2024-03-11"],
+            ),
+            ("X%3ABTCUSD", ["2024-03-10 00:00"], ["2024-03-10"]),
+        ],
+        ids=["stock", "crypto"],
+    )
+    def test_get_ohlc(
+        self,
+        polygon: Any,
+        mock_polygon_client: MagicMock,
+        symbol: str,
+        utc_times: list[str],
+        dates: list[str],
+    ) -> None:
+        """Test stock bars are dated in New York and crypto bars in UTC."""
+        mock_polygon_client.get_aggs.return_value = [
+            polygon_bar(utc_time) for utc_time in utc_times
+        ]
+        df = polygon.get_ohlc(symbol=symbol, timeframe="1m")
+        assert df[C.TIME].tolist() == [pd.Timestamp(date) for date in dates]
 
     def test_log_api_call_time(self, polygon: Any) -> None:
         """Test API call time logging."""
@@ -752,6 +884,49 @@ class TestLaborStats:
         """Test getting unemployment rate from BLS API."""
         df = labor_stats.get_unemployment_rate(timeframe="2y")
         assert {C.TIME, C.UN_RATE}.issubset(df.columns)
+
+    def test_get_unemployment_rate_errors_never_show_the_key(
+        self, labor_stats: Any, mock_bls_api: responses.RequestsMock
+    ) -> None:
+        """Test the key BLS repeats in its refusal stays out of the error."""
+        mock_bls_api.replace(
+            responses.POST,
+            "https://api.bls.gov/publicAPI/v2/timeseries/data",
+            json={
+                "status": "REQUEST_NOT_PROCESSED",
+                "message": [
+                    f"The key:{labor_stats.token} provided by the User is invalid."
+                ],
+                "Results": {},
+            },
+        )
+
+        with pytest.raises(Exception, match="provided by the User is invalid") as error:
+            labor_stats.get_unemployment_rate(timeframe="2y", retries=1)
+
+        assert labor_stats.token not in str(error.value)
+
+    def test_get_unemployment_rate_skips_a_month_without_a_rate(
+        self, labor_stats: Any, mock_bls_api: responses.RequestsMock
+    ) -> None:
+        """Test the dash BLS gives for a month it did not survey is left out."""
+        months = [("M11", "4.5"), ("M10", "-"), ("M09", "4.4")]
+        data = [{"year": "2025", "period": m, "value": value} for m, value in months]
+        mock_bls_api.replace(
+            responses.POST,
+            "https://api.bls.gov/publicAPI/v2/timeseries/data",
+            json={
+                "status": "REQUEST_SUCCEEDED",
+                "Results": {"series": [{"data": data}]},
+            },
+        )
+
+        df = labor_stats.get_unemployment_rate(timeframe="max", retries=1)
+
+        assert df.to_dict("list") == {
+            C.TIME: ["2025-09", "2025-11"],
+            C.UN_RATE: [4.4, 4.5],
+        }
 
     def test_get_unemployment_rate_uses_request_timeout(self, labor_stats: Any) -> None:
         """Bound BLS requests so a stalled connection cannot hang the job."""
@@ -892,14 +1067,6 @@ class TestMarketDataSave:
     @pytest.mark.parametrize(
         ("save_name", "get_name", "path_name", "column", "kwargs"),
         [
-            (
-                "save_dividends",
-                "get_dividends",
-                "get_dividends_path",
-                C.EX,
-                {"symbol": "AAPL"},
-            ),
-            ("save_splits", "get_splits", "get_splits_path", C.EX, {"symbol": "AAPL"}),
             ("save_ohlc", "get_ohlc", "get_ohlc_path", C.TIME, {"symbol": "AAPL"}),
             (
                 "save_unemployment_rate",
@@ -926,6 +1093,7 @@ class TestMarketDataSave:
     ) -> None:
         """Test an empty fetch raises before the save and counts as a failure."""
         stored_path = tmp_path / "stored.csv"
+        stored_path.write_text("local,file\n1,2\n")
 
         def download(key: str) -> None:
             Path(key).write_text(f"{column},value\n2026-11-20,1.0\n")
@@ -942,6 +1110,23 @@ class TestMarketDataSave:
             getattr(market_data, save_name)(**kwargs)
 
         mock_file_ops["store"].download_file.assert_called_once_with(str(stored_path))
+        mock_file_ops["writer"].update_csv.assert_not_called()
+
+    @pytest.mark.parametrize("kind", ["dividends", "splits"])
+    def test_save_leaves_the_stored_file_on_empty_fetch(
+        self, market_data: Any, mock_file_ops: dict[str, MagicMock], kind: str
+    ) -> None:
+        """Test a window without a dividend or a split is no failure and no save."""
+        with patch.object(market_data, f"get_{kind}", return_value=pd.DataFrame()):
+            assert getattr(market_data, f"save_{kind}")(symbol="AAPL") is None
+
+        # A failed request is not an empty window. It counts as a failure.
+        with (
+            patch.object(market_data, f"get_{kind}", side_effect=ConnectionError),
+            pytest.raises(ConnectionError),
+        ):
+            getattr(market_data, f"save_{kind}")(symbol="AAPL")
+
         mock_file_ops["writer"].update_csv.assert_not_called()
 
     def test_get_s2f_ratio(
@@ -968,47 +1153,48 @@ class TestMarketDataSave:
         df = market_data.get_sopr()
         assert {C.TIME, C.SOPR}.issubset(df.columns)
 
-    def test_standardize_s2f_ratio(self, market_data: Any) -> None:
-        """Test S2F ratio standardization."""
-        raw = pd.DataFrame(
-            {
-                "t": pd.date_range("2020-01-01", periods=3, freq="D"),
-                "o.daysTillHalving": [100, 99, 98],
-                "o.ratio": [50.0, 51.0, 52.0],
-            }
-        )
-        result = market_data.standardize_s2f_ratio(raw)
-        assert C.TIME in result.columns
-
-    def test_standardize_diff_ribbon(self, market_data: Any) -> None:
-        """Test difficulty ribbon standardization."""
-        raw = pd.DataFrame(
-            {
-                "t": pd.date_range("2020-01-01", periods=3, freq="D"),
-                **{
-                    f"o.{ma.lower()}": [100.0] * 3
-                    for ma in [
-                        "ma9",
-                        "ma14",
-                        "ma25",
-                        "ma40",
-                        "ma60",
-                        "ma90",
-                        "ma128",
-                        "ma200",
-                    ]
-                },
-            }
-        )
-        result = market_data.standardize_diff_ribbon(raw)
-        assert C.TIME in result.columns
+    # These three belong to the Glassnode client that DataSource.py comments out.
+    # def test_standardize_s2f_ratio(self, market_data: Any) -> None:
+    #     """Test S2F ratio standardization."""
+    #     raw = pd.DataFrame(
+    #         {
+    #             "t": pd.date_range("2020-01-01", periods=3, freq="D"),
+    #             "o.daysTillHalving": [100, 99, 98],
+    #             "o.ratio": [50.0, 51.0, 52.0],
+    #         }
+    #     )
+    #     result = market_data.standardize_s2f_ratio(raw)
+    #     assert C.TIME in result.columns
+    #
+    # def test_standardize_diff_ribbon(self, market_data: Any) -> None:
+    #     """Test difficulty ribbon standardization."""
+    #     raw = pd.DataFrame(
+    #         {
+    #             "t": pd.date_range("2020-01-01", periods=3, freq="D"),
+    #             **{
+    #                 f"o.{ma.lower()}": [100.0] * 3
+    #                 for ma in [
+    #                     "ma9",
+    #                     "ma14",
+    #                     "ma25",
+    #                     "ma40",
+    #                     "ma60",
+    #                     "ma90",
+    #                     "ma128",
+    #                     "ma200",
+    #                 ]
+    #             },
+    #         }
+    #     )
+    #     result = market_data.standardize_diff_ribbon(raw)
+    #     assert C.TIME in result.columns
 
     def test_standardize_sopr(self, market_data: Any) -> None:
         """Test SOPR standardization."""
         raw = pd.DataFrame(
             {
-                "t": pd.date_range("2020-01-01", periods=3, freq="D"),
-                "v": [1.0, 1.1, 0.9],
+                "date": pd.date_range("2020-01-01", periods=3, freq="D"),
+                "sopr_24h": [1.0, 1.1, 0.9],
             }
         )
         result = market_data.standardize_sopr(raw)
@@ -1024,68 +1210,281 @@ class TestMarketDataSave:
         assert not df.empty
 
 
-class TestGlassnode:
-    """Unit tests for Glassnode class."""
+class TestBitcoinData:
+    """Unit tests for BitcoinData class."""
 
-    def test_init(self, glassnode: Any) -> None:
-        """Test Glassnode initialization."""
-        assert hasattr(glassnode, "base")
-        assert hasattr(glassnode, "version")
-        assert hasattr(glassnode, "token")
-        assert hasattr(glassnode, "provider")
+    def test_init(self) -> None:
+        """Test BitcoinData initialization, which contacts nobody."""
+        from hyperdrive.DataSource import BitcoinData
 
-    def test_make_request(
-        self, glassnode: Any, mock_glassnode_api: responses.RequestsMock
-    ) -> None:
-        """Test making API request."""
-        url = "https://api.glassnode.com/v1/metrics/indicators/stock_to_flow_ratio"
-        response = glassnode.make_request(url)
-        assert response.ok
+        source = BitcoinData()
+        assert source.provider == "bitcoin"
+        assert source.client.chain is None
 
-    def test_make_request_uses_request_timeout(self, glassnode: Any) -> None:
-        """Bound Glassnode requests so a stalled connection cannot hang the job."""
-        url = "https://api.glassnode.com/v1/metrics/indicators/stock_to_flow_ratio"
-        with (
-            patch("hyperdrive.DataSource.requests.get") as get,
-            patch("hyperdrive.DataSource.sleep"),
-        ):
-            glassnode.make_request(url)
+    def test_get_s2f_ratio(self, bitcoin: Any) -> None:
+        """Raise the stock over the flow of 365 days to the model's power."""
+        df = bitcoin.get_s2f_ratio()
+        assert list(df.columns) == [C.TIME, C.HALVING, C.RATIO]
+        # The first day has no year behind it before the 366th.
+        assert len(df) == len(SAMPLE_BITCOIN_DAYS) - 365
+        assert df[C.TIME].iloc[0] == SAMPLE_BITCOIN_DAYS[C.TIME].iloc[365]
 
+        # 100 days before the halving, every block of the year paid 6.25.
+        stock = 19_687_500 - 14_399 * 6.25 - 1_000_000
+        price = np.exp(-1.84) * (stock / (365 * 144 * 6.25)) ** 3.36
+        assert df[C.RATIO].iloc[-201] == pytest.approx(price)
+
+        # 100 days after it, 14,401 blocks of the year paid half of that.
+        stock = 19_687_500 + 14_401 * 3.125 - 1_000_000
+        flow = (365 * 144 - 14_401) * 6.25 + 14_401 * 3.125
+        price = np.exp(-1.84) * (stock / flow) ** 3.36
+        assert df[C.RATIO].iloc[-1] == pytest.approx(price)
+
+    def test_get_halving(self, bitcoin: Any) -> None:
+        """Count the days from the end of each day to the next halving's day."""
+        df = bitcoin.get_s2f_ratio()
+        waits = df.set_index(C.TIME)[C.HALVING]
+        assert waits["2024-01-11"] == 99
+        assert waits["2024-04-18"] == 1
+        assert waits["2024-04-19"] == 0
+        # The 195,600 blocks after the last day take 1,358.3 days at 144 a day.
+        assert waits["2024-07-29"] == 1358
+        assert waits["2024-04-20"] == 1458
+        assert (waits["2024-04-20":].diff().dropna() == -1).all()
+
+    def test_halving_pace(self, bitcoin: Any) -> None:
+        """Expect the next halving at the pace of the last 365 days."""
+        days = SAMPLE_BITCOIN_DAYS.copy()
+        days.loc[days.index[-1], C.BLOCKS] += 2 * 365
+        bitcoin.client.get_days.side_effect = days.copy
+        # The 194,870 blocks left take 1,334.7 days at 146 a day.
+        assert bitcoin.get_s2f_ratio()[C.HALVING].iloc[-1] == 1334
+
+    def test_halving_eve(self, bitcoin: Any) -> None:
+        """Count a day that ends one block short of the halving as the eve."""
+        days = SAMPLE_BITCOIN_DAYS.copy()
+        days[C.BLOCKS] -= 1
+        bitcoin.client.get_days.side_effect = days.copy
+        waits = bitcoin.get_s2f_ratio().set_index(C.TIME)[C.HALVING]
+        assert waits["2024-04-20"] == 0
+        assert waits["2024-04-21"] == 1457
+
+    def test_get_diff_ribbon(self, bitcoin: Any) -> None:
+        """Average the difficulty of the days up to each one."""
+        df = bitcoin.get_diff_ribbon()
+        assert list(df.columns) == [C.TIME, *C.MAs]
+        # The longest average has no value before the 200th day.
+        assert len(df) == len(SAMPLE_BITCOIN_DAYS) - 199
+        assert df[C.TIME].iloc[0] == SAMPLE_BITCOIN_DAYS[C.TIME].iloc[199]
+
+        # The difficulty doubles for the last ten days. A block takes 2 ** 32
+        # hashes for each unit of it.
+        difficulty = 2.0**40 * 2**32
+        last = df.iloc[-1]
+        assert last["MA9"] == 2 * difficulty
+        assert last["MA14"] == pytest.approx(difficulty * (4 + 10 * 2) / 14)
+        assert last["MA200"] == pytest.approx(difficulty * (190 + 10 * 2) / 200)
+        assert (df[C.MAs].iloc[0] == difficulty).all()
+
+    def test_timeframe(self, bitcoin: Any, mock_file_ops: dict[str, MagicMock]) -> None:
+        """Leave the choice of rows to the reader."""
+        for get_metric in (bitcoin.get_s2f_ratio, bitcoin.get_diff_ribbon):
+            get_metric(timeframe="1m")
+            args = mock_file_ops["reader"].data_in_timeframe.call_args.args
+            assert args[1:] == (C.TIME, "1m")
+
+    def test_retry(self, bitcoin: Any) -> None:
+        """Ask the network again after a failure, then give up."""
+        with patch("hyperdrive.DataSource.sleep"):
+            bitcoin.client.get_days.side_effect = [
+                HeaderError("too old"),
+                SAMPLE_BITCOIN_DAYS.copy(),
+            ]
+            assert not bitcoin.get_s2f_ratio().empty
+            bitcoin.client.get_days.side_effect = HeaderError("too old")
+            with pytest.raises(HeaderError, match="too old"):
+                bitcoin.get_diff_ribbon(retries=1)
+
+    def test_earlier_name(self) -> None:
+        """Answer the scripts that ask for Glassnode, without a login."""
+        from hyperdrive.DataSource import BitcoinData, Bitview, Glassnode
+
+        with patch("hyperdrive.Bitcoin.socket.create_connection") as connect:
+            glass = Glassnode(use_cookies=True)
+        connect.assert_not_called()
+        assert isinstance(glass, BitcoinData)
+        assert type(glass).get_s2f_ratio is BitcoinData.get_s2f_ratio
+        assert type(glass).get_diff_ribbon is BitcoinData.get_diff_ribbon
+        assert glass.bitview.client is glass.client
+        with patch.object(Bitview, "get_sopr", return_value=SAMPLE_SOPR) as get_sopr:
+            assert glass.get_sopr(timeframe="1m", retries=1) is SAMPLE_SOPR
+        get_sopr.assert_called_once_with(timeframe="1m", retries=1)
+
+
+class TestBitview:
+    """Unit tests for Bitview class."""
+
+    url = "https://bitview.space/api/series/bulk"
+
+    def test_init(self) -> None:
+        """Share the headers of another source, or bring its own."""
+        from hyperdrive.DataSource import Bitview
+
+        client = HeaderClient()
+        assert Bitview(client).client is client
+        assert isinstance(Bitview().client, HeaderClient)
+
+    @responses.activate
+    def test_get_sopr(self, bitview: Any) -> None:
+        """Keep the finished days that have a value."""
+        series = "date,sopr_24h,block_count_cumulative"
+        query = {"series": series, "index": "day1", "format": "csv"}
+        match = [responses.matchers.query_param_matcher(query)]
+        responses.get(self.url, SAMPLE_BITVIEW_SOPR, match=match)
+        df = bitview.get_sopr(timeframe="1m")
+        assert df.set_index(C.TIME)[C.SOPR].to_dict() == {
+            pd.Timestamp("2026-12-20"): 1.0240377,
+            pd.Timestamp("2026-12-21"): 0.93882245,
+        }
+        assert bitview.reader.data_in_timeframe.call_args.args[1:] == (C.TIME, "1m")
+
+    def test_get_sopr_uses_request_timeout(self, bitview: Any) -> None:
+        """Bound the request so a stalled connection cannot hang the job."""
+        with patch("hyperdrive.DataSource.requests.get") as get:
+            get.return_value = MagicMock(ok=True, text=SAMPLE_BITVIEW_SOPR)
+            bitview.get_sopr()
         assert get.call_args.kwargs["timeout"] == C.API_TIMEOUT
 
-    def test_get_s2f_ratio(
-        self,
-        glassnode: Any,
-        mock_glassnode_api: responses.RequestsMock,
-        mock_file_ops: dict[str, MagicMock],
-    ) -> None:
-        """Test getting S2F ratio from Glassnode API."""
-        mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
-        df = glassnode.get_s2f_ratio(timeframe="1y")
-        # Returns data from the mock
-        assert isinstance(df, pd.DataFrame)
+    @responses.activate
+    @pytest.mark.parametrize("blocks", [981_107, 981_114])
+    def test_midnight(self, bitview: Any, blocks: int) -> None:
+        """Take a day whose last blocks the two sides still count apart."""
+        last_day = f"2026-12-21,0.94,{blocks}\n"
+        responses.get(self.url, f"date,sopr_24h,block_count_cumulative\n{last_day}")
+        assert bitview.get_sopr()[C.SOPR].tolist() == [0.94]
 
-    def test_get_diff_ribbon(
-        self,
-        glassnode: Any,
-        mock_glassnode_api: responses.RequestsMock,
-        mock_file_ops: dict[str, MagicMock],
-    ) -> None:
-        """Test getting difficulty ribbon from Glassnode API."""
-        mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
-        df = glassnode.get_diff_ribbon(timeframe="1y")
-        assert isinstance(df, pd.DataFrame)
+    @responses.activate
+    @pytest.mark.parametrize(
+        ("last_day", "counted"),
+        [
+            ("2026-12-21,0.95,981106\n", 981_106),
+            ("2026-12-21,,981113\n", 0),
+            ("", 0),
+        ],
+    )
+    def test_behind(self, bitview: Any, last_day: str, counted: int) -> None:
+        """Refuse a last finished day that lacks blocks, its value, or its row."""
+        row = "2026-12-21,0.93882245,981113\n"
+        responses.get(self.url, SAMPLE_BITVIEW_SOPR.replace(row, last_day))
+        message = f"Bitview has {counted} of the 981113 blocks up to 2026-12-21"
+        with pytest.raises(Exception, match=message):
+            bitview.get_sopr()
 
-    def test_get_sopr(
-        self,
-        glassnode: Any,
-        mock_glassnode_api: responses.RequestsMock,
-        mock_file_ops: dict[str, MagicMock],
+    @responses.activate
+    def test_retry(self, bitview: Any) -> None:
+        """Ask ten times in nine minutes, also for a caller that wants one try."""
+        for _ in range(9):
+            responses.get(self.url, status=503)
+        responses.get(self.url, SAMPLE_BITVIEW_SOPR)
+        with patch("hyperdrive.DataSource.sleep") as sleep:
+            assert len(bitview.get_sopr(retries=1)) == 2
+        assert [call.args for call in sleep.call_args_list] == [(60,)] * 9
+
+    @responses.activate
+    def test_stored_rows_stand_in(
+        self, bitview: Any, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Test getting SOPR from Glassnode API."""
-        mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
-        df = glassnode.get_sopr(timeframe="1y")
-        assert isinstance(df, pd.DataFrame)
+        """Use the rows of an earlier run today when the site is down."""
+        responses.get(self.url, status=503)
+        stored = pd.DataFrame(
+            {C.TIME: ["2026-12-20", "2026-12-21"], C.SOPR: [1.02, 0.94]}
+        )
+        bitview.reader.load_csv.side_effect = lambda path: stored.copy()
+        df = bitview.get_sopr(timeframe="1m", retries=1)
+        pd.testing.assert_frame_equal(df, stored)
+        assert bitview.reader.data_in_timeframe.call_args.args[1:] == (C.TIME, "1m")
+        assert "503" in caplog.text
+
+    @responses.activate
+    @pytest.mark.parametrize(
+        "stored",
+        [
+            pd.DataFrame(),
+            pd.DataFrame({C.TIME: ["2026-12-19", "2026-12-20"], C.SOPR: [1.0, 1.02]}),
+        ],
+    )
+    def test_no_old_rows(self, bitview: Any, stored: pd.DataFrame) -> None:
+        """Fail rather than pass rows from before yesterday off as current."""
+        responses.get(self.url, status=503)
+        bitview.reader.load_csv.side_effect = lambda path: stored.copy()
+        with pytest.raises(Exception, match="Invalid response from Bitview"):
+            bitview.get_sopr(retries=1)
+        assert len(responses.calls) == 10
+
+
+# These belong to the Glassnode client that DataSource.py comments out.
+# class TestGlassnode:
+#     """Unit tests for Glassnode class."""
+#
+#     def test_init(self, glassnode: Any) -> None:
+#         """Test Glassnode initialization."""
+#         assert hasattr(glassnode, "base")
+#         assert hasattr(glassnode, "version")
+#         assert hasattr(glassnode, "token")
+#         assert hasattr(glassnode, "provider")
+#
+#     def test_make_request(
+#         self, glassnode: Any, mock_glassnode_api: responses.RequestsMock
+#     ) -> None:
+#         """Test making API request."""
+#         url = "https://api.glassnode.com/v1/metrics/indicators/stock_to_flow_ratio"
+#         response = glassnode.make_request(url)
+#         assert response.ok
+#
+#     def test_make_request_uses_request_timeout(self, glassnode: Any) -> None:
+#         """Bound Glassnode requests so a stalled connection cannot hang the job."""
+#         url = "https://api.glassnode.com/v1/metrics/indicators/stock_to_flow_ratio"
+#         with (
+#             patch("hyperdrive.DataSource.requests.get") as get,
+#             patch("hyperdrive.DataSource.sleep"),
+#         ):
+#             glassnode.make_request(url)
+#
+#         assert get.call_args.kwargs["timeout"] == C.API_TIMEOUT
+#
+#     def test_get_s2f_ratio(
+#         self,
+#         glassnode: Any,
+#         mock_glassnode_api: responses.RequestsMock,
+#         mock_file_ops: dict[str, MagicMock],
+#     ) -> None:
+#         """Test getting S2F ratio from Glassnode API."""
+#         mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
+#         df = glassnode.get_s2f_ratio(timeframe="1y")
+#         # Returns data from the mock
+#         assert isinstance(df, pd.DataFrame)
+#
+#     def test_get_diff_ribbon(
+#         self,
+#         glassnode: Any,
+#         mock_glassnode_api: responses.RequestsMock,
+#         mock_file_ops: dict[str, MagicMock],
+#     ) -> None:
+#         """Test getting difficulty ribbon from Glassnode API."""
+#         mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
+#         df = glassnode.get_diff_ribbon(timeframe="1y")
+#         assert isinstance(df, pd.DataFrame)
+#
+#     def test_get_sopr(
+#         self,
+#         glassnode: Any,
+#         mock_glassnode_api: responses.RequestsMock,
+#         mock_file_ops: dict[str, MagicMock],
+#     ) -> None:
+#         """Test getting SOPR from Glassnode API."""
+#         mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
+#         df = glassnode.get_sopr(timeframe="1y")
+#         assert isinstance(df, pd.DataFrame)
 
 
 class TestPolygonIntraday:
@@ -1102,14 +1501,29 @@ class TestPolygonIntraday:
         result = polygon.paginate(gen(), lambda x: x * 2)
         assert result == [2, 4, 6]
 
-    def test_obey_free_limit(self, polygon: Any) -> None:
-        """Test free tier rate limiting."""
-        from time import time
+    @pytest.mark.parametrize(
+        ("free", "elapsed", "expected"),
+        [(True, 3.0, [10.0]), (True, 100.0, []), (False, 0.0, [])],
+        ids=["too soon", "long enough", "paid"],
+    )
+    def test_obey_free_limit(
+        self,
+        polygon: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        free: bool,
+        elapsed: float,
+        expected: list[float],
+    ) -> None:
+        """Test the free tier waits out what is left of the delay."""
+        waits: list[float] = []
+        monkeypatch.setattr("hyperdrive.DataSource.time", lambda: 1000.0)
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", waits.append)
+        polygon.free = free
+        polygon.last_api_call_time = 1000.0 - elapsed
 
-        polygon.free = True
-        polygon.last_api_call_time = time() - 100  # 100 seconds ago
-        # Should not delay since enough time has passed
-        polygon.obey_free_limit(C.POLY_FREE_DELAY)
+        polygon.obey_free_limit(13.0)
+
+        assert waits == expected
 
     def test_get_intraday_skips_empty_day(self, polygon: Any) -> None:
         """Test a day without bars is skipped and later days are still requested."""
@@ -1144,6 +1558,36 @@ class TestPolygonIntraday:
             [dates[2]],
         ]
 
+    def test_get_intraday_retries_a_failed_request(
+        self, polygon: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a date is requested again, within the rate limit, when it fails."""
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", lambda delay: None)
+        polygon.obey_free_limit = MagicMock()
+        polygon.traveller.dates_in_range = lambda timeframe: [
+            "2024-03-11",
+            "2024-03-12",
+        ]
+        get_aggs = polygon.client.get_aggs
+        get_aggs.side_effect = [ConnectionError("reset"), [], []]
+
+        assert list(polygon.get_intraday(symbol="AAPL")) == []
+
+        requested = [request.kwargs["from_"] for request in get_aggs.call_args_list]
+        assert requested == ["2024-03-11", "2024-03-11", "2024-03-12"]
+        assert polygon.obey_free_limit.call_count == 3
+
+    def test_get_intraday_raises_when_a_date_keeps_failing(
+        self, polygon: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test an outage is not taken for a run of holidays."""
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", lambda delay: None)
+        polygon.obey_free_limit = MagicMock()
+        polygon.client.get_aggs.side_effect = ConnectionError("reset")
+
+        with pytest.raises(ConnectionError):
+            list(polygon.get_intraday(symbol="AAPL", timeframe="2d"))
+
 
 class TestAlpacaDataOHLC:
     """Unit tests for AlpacaData OHLC methods."""
@@ -1155,7 +1599,7 @@ class TestAlpacaDataOHLC:
             "bars": {
                 "AAPL": [
                     {
-                        "t": "2024-01-01T00:00:00Z",
+                        "t": "2024-01-02T05:00:00Z",
                         "o": 100.0,
                         "h": 105.0,
                         "l": 99.0,
@@ -1170,37 +1614,27 @@ class TestAlpacaDataOHLC:
         }
 
     def test_get_ohlc(
-        self,
-        alpaca_data: Any,
-        mock_alpaca_api: responses.RequestsMock,
-        mock_file_ops: dict[str, MagicMock],
+        self, alpaca_data: Any, mock_alpaca_api: responses.RequestsMock
     ) -> None:
-        """Test getting OHLC data from Alpaca."""
-        # Add the actual bars endpoint mock with proper response
+        """Test stock bars come back renamed and dated in New York."""
         mock_alpaca_api.add(
             responses.GET,
             "https://data.alpaca.markets/v2/stocks/bars",
-            json={
-                "bars": {
-                    "AAPL": [
-                        {
-                            "t": "2024-01-01T00:00:00Z",
-                            "o": 100.0,
-                            "h": 105.0,
-                            "l": 99.0,
-                            "c": 103.0,
-                            "v": 1000000,
-                            "vw": 102.0,
-                            "n": 1000,
-                        }
-                    ]
-                },
-                "next_page_token": None,
-            },
+            json=self.alpaca_bars(),
         )
-        mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
         df = alpaca_data.get_ohlc(symbol="AAPL", timeframe="1m")
-        assert C.TIME in df.columns
+        assert df.to_dict("records") == [
+            {
+                C.TIME: pd.Timestamp("2024-01-02"),
+                C.OPEN: 100.0,
+                C.HIGH: 105.0,
+                C.LOW: 99.0,
+                C.CLOSE: 103.0,
+                C.VOL: 1000000,
+                C.AVG: 102.0,
+                C.TRADES: 1000,
+            }
+        ]
 
     def test_get_ohlc_uses_request_timeout(
         self, alpaca_data: Any, mock_file_ops: dict[str, MagicMock]
@@ -1259,67 +1693,55 @@ class TestMarketDataIntraday:
         mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
 
         result = market_data.save_intraday(symbol="AAPL")
-        assert len(result) == 1
+        assert result == [str(tmp_path / "AAPL_2024-01-01.csv")]
 
-    def test_obey_free_limit_with_delay(self, market_data: Any) -> None:
-        """Test obey_free_limit when delay is needed."""
-        from time import time
-
-        market_data.free = True
-        market_data.last_api_call_time = time()  # Just called
-        # Should add delay
-        market_data.obey_free_limit(0.01)
-        # No assertion needed - just testing no error
-
-
-class TestIndicesExtended:
-    """Extended tests for Indices class."""
-
-    def test_get_ndx_with_date(
-        self, indices: Any, mock_file_ops: dict[str, MagicMock]
+    def test_save_intraday_skips_a_day_without_bars(
+        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
     ) -> None:
-        """Test getting NDX with specific date."""
-        from datetime import datetime
+        """Test an empty day does not keep the next one from being saved."""
+        market_data.get_intraday = lambda **kw: [
+            pd.DataFrame({C.TIME: pd.date_range(start, periods=bars, freq="1min")})
+            for start, bars in [
+                ("2024-01-02 09:30", 5),
+                ("2024-01-03 09:30", 0),
+                ("2024-01-04 09:30", 5),
+            ]
+        ]
+        market_data.finder.get_intraday_path = lambda s, d, p: str(tmp_path / d)
+        mock_file_ops["reader"].update_df.side_effect = lambda f, df, *args: df
+        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
 
-        mock_file_ops["reader"].load_csv.return_value = SAMPLE_NDX.copy()
-        ndx = indices.get_ndx(date=datetime(2024, 1, 1))
-        assert {C.TIME, C.SYMBOL, C.DELTA}.issubset(ndx.columns)
+        saved = market_data.save_intraday(symbol="AAPL")
 
-    def test_get_ndx_string_date(
-        self, indices: Any, mock_file_ops: dict[str, MagicMock]
-    ) -> None:
-        """Test getting NDX with string date."""
-        mock_file_ops["reader"].load_csv.return_value = SAMPLE_NDX.copy()
-        ndx = indices.get_ndx(date="2024-01-01")
-        assert C.SYMBOL in ndx.columns
+        assert [Path(name).name for name in saved] == ["2024-01-02", "2024-01-04"]
 
 
 class TestPolygonExtended:
     """Extended tests for Polygon class."""
 
-    def test_get_intraday(
-        self,
-        polygon: Any,
-        mock_polygon_client: MagicMock,
-        mock_file_ops: dict[str, MagicMock],
-    ) -> None:
-        """Test getting intraday data from Polygon."""
-        # Create mock aggregate data
-        mock_agg = MagicMock()
-        mock_agg.timestamp = 1704067200000  # 2024-01-01 00:00:00
-        mock_agg.open = 100.0
-        mock_agg.high = 105.0
-        mock_agg.low = 99.0
-        mock_agg.close = 103.0
-        mock_agg.volume = 1000000
-        mock_agg.vwap = 102.0
-        mock_agg.transactions = 500
+    def test_get_intraday(self, polygon: Any, mock_polygon_client: MagicMock) -> None:
+        """Test a day holds only that New York date's bars, renamed."""
+        polygon.obey_free_limit = MagicMock()
+        polygon.traveller.dates_in_range = lambda timeframe: ["2024-03-11"]
+        mock_polygon_client.get_aggs.return_value = [
+            polygon_bar("2024-03-11 13:30"),  # 09:30 in New York
+            polygon_bar("2024-03-12 04:30"),  # 00:30 the next day
+        ]
 
-        mock_polygon_client.list_aggs.return_value = [mock_agg]
-        mock_file_ops["reader"].data_in_timeframe.side_effect = lambda df, col, tf: df
+        [df] = polygon.get_intraday(symbol="AAPL", timeframe="1d")
 
-        dfs = list(polygon.get_intraday(symbol="AAPL", timeframe="5d"))
-        assert len(dfs) >= 0  # May group by date
+        assert df.to_dict("records") == [
+            {
+                C.TIME: pd.Timestamp("2024-03-11 09:30"),
+                C.OPEN: 100.0,
+                C.HIGH: 105.0,
+                C.LOW: 99.0,
+                C.CLOSE: 103.0,
+                C.VOL: 1000000,
+                C.AVG: 102.0,
+                C.TRADES: 500,
+            }
+        ]
 
 
 class TestLaborStatsExtended:
@@ -1341,20 +1763,27 @@ class TestLaborStatsExtended:
 class TestMarketDataStandardize:
     """Tests for MarketData standardization methods."""
 
-    def test_standardize_ohlc_with_symbol(self, market_data: Any) -> None:
-        """Test OHLC standardization adds symbol."""
+    def test_standardize_ohlc_sorts_and_fills_volume(self, market_data: Any) -> None:
+        """Test OHLC rows are sorted by time and volumes are whole numbers."""
         raw = pd.DataFrame(
             {
-                "date": pd.date_range("2020-01-01", periods=3, freq="D"),
-                "open": [100.0, 101.0, 102.0],
-                "high": [105.0, 106.0, 107.0],
-                "low": [99.0, 100.0, 101.0],
-                "close": [103.0, 104.0, 105.0],
-                "volume": [1000, 2000, 3000],
+                "date": ["2020-01-02", "2020-01-01"],
+                "open": [101.0, 100.0],
+                "high": [106.0, 105.0],
+                "low": [100.0, 99.0],
+                "close": [104.0, 103.0],
+                "volume": [2000.0, float("nan")],
             }
         )
         result = market_data.standardize_ohlc("AAPL", raw)
-        assert C.SYMBOL in result.columns.tolist() or True  # May or may not add symbol
+        columns = [C.TIME, C.OPEN, C.HIGH, C.LOW, C.CLOSE, C.VOL]
+        assert result.to_dict("records") == [
+            dict(zip(columns, row, strict=True))
+            for row in (
+                ("2020-01-01", 100.0, 105.0, 99.0, 103.0, 0),
+                ("2020-01-02", 101.0, 106.0, 100.0, 104.0, 2000),
+            )
+        ]
 
     def test_standardize_ndx(
         self, market_data: Any, mock_file_ops: dict[str, MagicMock]
@@ -1387,50 +1816,87 @@ class TestAlpacaDataExtended:
 
 
 class TestMarketDataSaveWithExistingFiles:
-    """Tests for save methods when file already exists (covering removal paths)."""
+    """A save merges over the copy in S3, whatever the local file holds."""
 
-    def test_save_dividends_with_existing(
+    @pytest.fixture
+    def store_csv(
         self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
-    ) -> None:
-        """Test save_dividends when file exists (line 98)."""
-        div_path = tmp_path / "dividends.csv"
-        div_path.write_text("old,data")  # Create existing file
-        assert div_path.exists()
+    ) -> Callable[[str, str], Path]:
+        """Put a CSV in S3 for a PathFinder method, beside another local file."""
 
-        market_data.finder.get_dividends_path = lambda s, p: str(div_path)
-        mock_file_ops["reader"].update_df.return_value = SAMPLE_DIVIDENDS.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
+        def store(path_name: str, text: str) -> Path:
+            path = tmp_path / "stored.csv"
+            path.write_text("local,file\n1,2\n")
+            setattr(market_data.finder, path_name, lambda *args: str(path))
+            mock_file_ops["store"].download_file.side_effect = lambda key: Path(
+                key
+            ).write_text(text)
+            market_data.reader = FileReader()
+            market_data.writer = FileWriter()
+            return path
 
-        result = market_data.save_dividends(symbol="AAPL")
-        assert result == str(div_path)
-
-    def test_save_splits_with_existing(
-        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
-    ) -> None:
-        """Test save_splits when file exists (line 128)."""
-        splits_path = tmp_path / "splits.csv"
-        splits_path.write_text("old,data")
-
-        market_data.finder.get_splits_path = lambda s, p: str(splits_path)
-        mock_file_ops["reader"].update_df.return_value = SAMPLE_SPLITS.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
-
-        result = market_data.save_splits(symbol="AAPL")
-        assert result == str(splits_path)
+        return store
 
     def test_save_ohlc_with_existing(
-        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
+        self, market_data: Any, store_csv: Callable[[str, str], Path]
     ) -> None:
-        """Test save_ohlc when file exists (line 166)."""
-        ohlc_path = tmp_path / "ohlc.csv"
-        ohlc_path.write_text("old,data")
+        """Test fetched bars replace the stored ones for their dates only."""
+        path = store_csv(
+            "get_ohlc_path", "Time,Close\n2024-01-02,10.0\n2024-01-03,11.0\n"
+        )
+        market_data.get_ohlc = lambda **kwargs: pd.DataFrame(
+            {
+                C.TIME: pd.to_datetime(["2024-01-03", "2024-01-04"]),
+                C.CLOSE: [11.5, 12.0],
+            }
+        )
 
-        market_data.finder.get_ohlc_path = lambda s, p: str(ohlc_path)
-        mock_file_ops["reader"].update_df.return_value = SAMPLE_OHLC.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
+        assert market_data.save_ohlc(symbol="AAPL") == str(path)
+        assert path.read_text() == (
+            "Time,Close\n2024-01-02,10.0\n2024-01-03,11.5\n2024-01-04,12.0\n"
+        )
 
-        result = market_data.save_ohlc(symbol="AAPL")
-        assert result == str(ohlc_path)
+    def test_save_intraday_with_existing_file(
+        self, market_data: Any, store_csv: Callable[[str, str], Path]
+    ) -> None:
+        """Test fetched minutes replace the stored ones for their times only."""
+        path = store_csv(
+            "get_intraday_path",
+            "Time,Close\n2024-01-02 09:30,10.0\n2024-01-02 09:31,11.0\n",
+        )
+        market_data.get_intraday = lambda **kwargs: [
+            pd.DataFrame(
+                {
+                    C.TIME: pd.to_datetime(["2024-01-02 09:31", "2024-01-02 09:32"]),
+                    C.CLOSE: [11.5, 12.0],
+                }
+            )
+        ]
+
+        assert market_data.save_intraday(symbol="AAPL") == [str(path)]
+        assert path.read_text() == (
+            "Time,Close\n2024-01-02 09:30,10.0\n"
+            "2024-01-02 09:31,11.5\n2024-01-02 09:32,12.0\n"
+        )
+
+    def test_save_ndx_with_existing(
+        self, market_data: Any, store_csv: Callable[[str, str], Path]
+    ) -> None:
+        """Test today's changes are added after the stored constituents."""
+        path = store_csv(
+            "get_ndx_path",
+            "Time,Symbol,Delta\n2024-01-01,AAPL,+\n2024-01-01,MSFT,+\n",
+        )
+        market_data.get_latest_ndx = lambda **kwargs: pd.DataFrame(
+            {C.SYMBOL: ["AAPL", "NVDA"]}
+        )
+
+        assert market_data.save_ndx() == str(path)
+        today = datetime.now().strftime(C.DATE_FMT)
+        assert path.read_text() == (
+            "Time,Symbol,Delta\n2024-01-01,AAPL,+\n2024-01-01,MSFT,+\n"
+            f"{today},MSFT,-\n{today},NVDA,+\n"
+        )
 
 
 class TestMarketDataGetMethods:
@@ -1459,41 +1925,6 @@ class TestMarketDataGetMethods:
         assert len(dfs) == 1
 
 
-class TestMarketDataSaveMoreMethods:
-    """Tests for more save methods with file removal."""
-
-    def test_save_unemployment_rate_with_existing(
-        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
-    ) -> None:
-        """Test save_unemployment_rate when file exists (line 224)."""
-        un_path = tmp_path / "unemployment.csv"
-        un_path.write_text("old,data")
-
-        market_data.finder.get_unemployment_path = lambda: str(un_path)
-        mock_file_ops["reader"].update_df.return_value = SAMPLE_UNEMPLOYMENT.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
-
-        result = market_data.save_unemployment_rate()
-        assert result == str(un_path)
-
-    def test_save_ndx_with_existing(
-        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
-    ) -> None:
-        """Test save_ndx when file exists (line 398)."""
-        ndx_path = tmp_path / "ndx.csv"
-        ndx_path.write_text("old,data")
-
-        market_data.finder.get_ndx_path = lambda: str(ndx_path)
-        mock_file_ops["reader"].load_csv.return_value = SAMPLE_NDX.copy()
-        # Mock get_latest_ndx to return specific data
-        market_data.get_latest_ndx = lambda **kw: SAMPLE_NDX.copy()
-        mock_file_ops["reader"].update_df.return_value = SAMPLE_NDX.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
-
-        result = market_data.save_ndx()
-        assert result == str(ndx_path)
-
-
 class TestMarketDataEmptyDataFrames:
     """Tests for DataSource methods with empty DataFrames."""
 
@@ -1504,29 +1935,6 @@ class TestMarketDataEmptyDataFrames:
         assert C.TIME in result.columns
         assert C.SYMBOL in result.columns
         assert C.DELTA in result.columns
-
-    def test_save_intraday_with_existing_file(
-        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
-    ) -> None:
-        """Test save_intraday when file already exists (line 195)."""
-        # Create existing file
-        intraday_path = tmp_path / "intraday_test.csv"
-        intraday_path.write_text("old,data")
-
-        intraday_df = pd.DataFrame(
-            {
-                C.TIME: pd.date_range("2024-01-01 09:30", periods=5, freq="1min"),
-                "open": [100.0] * 5,
-            }
-        )
-
-        market_data.get_intraday = lambda **kw: [intraday_df]
-        market_data.finder.get_intraday_path = lambda s, d, p: str(intraday_path)
-        mock_file_ops["reader"].update_df.return_value = intraday_df
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
-
-        result = market_data.save_intraday(symbol="AAPL")
-        assert len(result) == 1
 
 
 class TestAlpacaDataCryptoOHLC:
@@ -1574,7 +1982,7 @@ class TestAlpacaDataCryptoOHLC:
         alpaca_data.finder.get_ohlc_path = tracking_get_ohlc_path
 
         df = alpaca_data.get_ohlc(symbol="BTC/USD", timeframe="1m")
-        assert C.TIME in df.columns
+        assert df[C.TIME].tolist() == [pd.Timestamp("2024-01-01")]
 
         # Verify that the Polygon-format symbol was used for the path,
         # not the raw Alpaca symbol
@@ -1678,8 +2086,8 @@ class TestStandardizeSoprPath:
 
         raw = pd.DataFrame(
             {
-                "t": pd.date_range("2020-01-01", periods=3, freq="D"),
-                "v": [1.0, 1.1, 0.9],
+                "date": pd.date_range("2020-01-01", periods=3, freq="D"),
+                "sopr_24h": [1.0, 1.1, 0.9],
             }
         )
         market_data.standardize_sopr(raw)

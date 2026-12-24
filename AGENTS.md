@@ -46,9 +46,10 @@ write the mapping first and let the rest of the code stay unaware of who supplie
 
 ### One Subclass Per Vendor
 
-`MarketData` is subclassed by `Indices`, `AlpacaData`, `Polygon`, `LaborStats`, and `Glassnode`. `CEX`
-is subclassed by `AlpacaEx`, `Kraken`, and `Binance`. A subclass sets `self.provider` and overrides
-only what genuinely differs. Shared behavior belongs on the base class.
+`MarketData` is subclassed by `Indices`, `AlpacaData`, `Polygon`, `LaborStats`, `BitcoinData`, and
+`Bitview`.
+`CEX` is subclassed by `AlpacaEx`, `Kraken`, and `Binance`. A subclass sets `self.provider` and
+overrides only what genuinely differs. Shared behavior belongs on the base class.
 
 ### Shared Reliability Primitives
 

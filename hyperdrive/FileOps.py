@@ -159,7 +159,8 @@ class FileReader:
                 against the failure budget of the script that called it.
 
         Returns:
-            Merged DataFrame with new entries taking precedence.
+            Merged DataFrame in the order of ``column``, with new entries taking
+            precedence.
         """
         old = self.load_csv(filename)
         if missing_ok and new.empty and column not in new:
@@ -170,7 +171,10 @@ class FileReader:
             new[column] = pd.to_datetime(new[column])
             # preference to new entries over old
             old = old[~old[column].isin(new[column])]
-            new = pd.concat([old, new], ignore_index=True)
+            # Some stored rows are later than the new ones, such as forecasts.
+            new = pd.concat([old, new]).sort_values(
+                column, kind="stable", ignore_index=True
+            )
         if save_fmt:
             new[column] = pd.to_datetime(new[column]).dt.strftime(save_fmt)
         return new
@@ -191,8 +195,6 @@ class FileReader:
     ) -> pd.DataFrame:
         """Filter DataFrame to data within a timeframe.
 
-        Uses polars internally for faster filtering.
-
         Args:
             df: DataFrame to filter.
             col: Date column name.
@@ -203,15 +205,14 @@ class FileReader:
         """
         if col not in df:
             return df
-        delta = self.traveller.convert_delta(timeframe)
-        df[col] = pd.to_datetime(df[col]).dt.tz_localize(TZ)
-        today = datetime.now(TZ)
-        filtered = df[
-            df[col].apply(lambda date: date.strftime("%Y-%m-%d"))
-            >= pd.to_datetime(today - delta).strftime("%Y-%m-%d")
-        ].copy(deep=True)
-        filtered[col] = filtered[col].dt.tz_localize(None)
-        return filtered
+        start = datetime.now(TZ) - self.traveller.convert_delta(timeframe)
+        # The start still has today's offset, which is an hour off if the clocks
+        # changed in between. astimezone() gives it the offset of its own day.
+        first_day = pd.Timestamp(start.astimezone(TZ).date())
+        # Compare the stored times as they are. Crypto bars are in UTC, and
+        # placing them in New York fails for the hour a clock change skips.
+        df[col] = pd.to_datetime(df[col])
+        return df[df[col] >= first_day].copy(deep=True)
 
     def load_pickle(self, filename: str) -> Any:
         """Load a pickled object from file.
@@ -305,7 +306,10 @@ class FileWriter:
             filename: Path to the CSV file.
             df: New DataFrame to save.
         """
-        if FileReader().check_update(filename, df):
+        reader = FileReader()
+        # The stored file is the one in the bucket that this writer saves to.
+        reader.store = self.store
+        if reader.check_update(filename, df):
             self.save_csv(filename, df)
 
     def remove_files(self, filenames: list[str]) -> None:

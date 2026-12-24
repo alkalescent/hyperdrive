@@ -105,7 +105,7 @@ class Historian:
             close = close.set_index(C.TIME)
         signals = close.apply(indicator, **kwargs)
         close = close.dropna()
-        positions = pd.DataFrame(0, index=close.index, columns=close.columns)
+        positions = pd.DataFrame(0.0, index=close.index, columns=close.columns)
         holdings: dict[str, float] = {"cash": init_cash}
         prev_period = None
         prev_symbols: set[str] = set()
@@ -123,8 +123,8 @@ class Historian:
                     positions.loc[day, symbol] = -size
                     holdings["cash"] += close.loc[day][symbol] * size
                     del holdings[symbol]
-                # Buy new positions for the top symbols
-                notional = holdings["cash"] / len(plus)
+                # Buy new positions for the top symbols, if any are new
+                notional = holdings["cash"] / len(plus) if plus else 0
                 for symbol in plus:
                     size = notional / close.loc[day][symbol]
                     positions.loc[day, symbol] = size
@@ -133,9 +133,6 @@ class Historian:
                 # Update prev values
                 prev_period = curr_period
                 prev_symbols = top_symbols
-
-        # Forward fill positions to maintain holdings
-        positions = positions.ffill().fillna(0)
 
         # Convert to orders format
         portfolio = vbt.Portfolio.from_orders(
@@ -177,7 +174,7 @@ class Historian:
         df = pd.DataFrame(arr)
         s = df.iloc[:, 0]
         if method == "ffill":
-            s = s.fillna(method="ffill")
+            s = s.ffill()
         s = pd.to_numeric(s)
         s = s.interpolate(method="nearest").astype(type)
         out = s.to_numpy().flatten()
