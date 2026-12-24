@@ -107,6 +107,33 @@ def test_scheduled_minutes_are_in_range(name: str) -> None:
         assert all(int(number) < 60 for number in re.findall(r"\d+", minutes))
 
 
+def test_a_job_that_hangs_ends() -> None:
+    """GitHub's own limit is six hours, and a waiting run waits as long."""
+    endless = [
+        (workflow, name)
+        for workflow, content in WORKFLOWS.items()
+        for name, job in content["jobs"].items()
+        # A job that calls another workflow has no limit of its own.
+        if "runs-on" in job and "timeout-minutes" not in job
+    ]
+    assert endless == []
+
+
+def test_a_token_that_can_write_stays_off_the_disk() -> None:
+    """Checkout leaves it in a file, which each installed package can read."""
+    kept = [
+        (workflow, name)
+        for workflow, content in WORKFLOWS.items()
+        for name, job in content["jobs"].items()
+        if "write" in job.get("permissions", {}).values()
+        for step in job.get("steps", [])
+        if step.get("uses", "").startswith("actions/checkout@")
+        and step.get("with", {}).get("persist-credentials") is not False
+    ]
+    # This one pushes the tag, and installs nothing.
+    assert kept == [("release", "version")]
+
+
 def test_actions_are_pinned_to_a_commit() -> None:
     """A tag can move to other code, so only this repository's actions have no hash."""
     files = Path(".github").glob("*/**/*.yml")

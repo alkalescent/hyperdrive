@@ -31,6 +31,7 @@ jobs:
     needs: test
     if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write  # Needed to push QR code updates
     steps:
@@ -67,6 +68,7 @@ jobs:
     needs: test
     if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
       pull-requests: write  # Needed to comment the version preview
@@ -81,6 +83,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0  # Need full history for version calculation
+        persist-credentials: false
     
     - name: Calculate next version (dry run)
       id: version
@@ -197,6 +200,7 @@ jobs:
     name: Smoke TestPyPI
     needs: version
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -234,6 +238,7 @@ jobs:
     name: Smoke Fresh Install
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -275,6 +280,7 @@ jobs:
     name: Release Build
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       VERSION: 0.0.0
     steps:
@@ -312,6 +318,7 @@ jobs:
     name: Script Imports
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
@@ -351,6 +358,7 @@ jobs:
     needs: test
     if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup
@@ -395,6 +403,7 @@ jobs:
     needs: update-ohlc
     if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup
@@ -420,6 +429,7 @@ jobs:
     needs: update-ohlc
     if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup
@@ -445,6 +455,7 @@ jobs:
     needs: create-model
     if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup
@@ -462,6 +473,7 @@ jobs:
     needs: create-model
     if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup
@@ -489,6 +501,7 @@ jobs:
     needs: predict-signal
     if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup
@@ -510,6 +523,7 @@ jobs:
     needs: predict-signal
     if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup

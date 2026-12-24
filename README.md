@@ -388,3 +388,8 @@ Available data collection workflows:
 ## 📄 License
 
 MIT License — see [LICENSE](LICENSE) for details.
+
+The packages that pip installs with it keep their own licenses. Two of them ask for more than a notice:
+
+- **vectorbt**: [Apache 2.0 with the Commons Clause](https://github.com/polakowo/vectorbt/blob/master/LICENSE.md), which forbids selling a product or service whose value comes entirely or substantially from it
+- **icosphere**: [LGPL 2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)

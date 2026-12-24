@@ -31,6 +31,7 @@ jobs:
     needs: test
     if: ${{ !contains(github.event.head_commit.message, '[skip release]') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write  # Needed to push the version tag
     outputs:
@@ -70,6 +71,7 @@ jobs:
     name: Publish PyPI
     needs: version
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write  # Required for OIDC trusted publishing to PyPI
@@ -82,6 +84,7 @@ jobs:
       with:
         ref: ${{ needs.version.outputs.tag_name }}
         fetch-depth: 0  # Full history needed for hatch-vcs
+        persist-credentials: false
     
     - name: Set up Python and uv
       uses: ./.github/actions/setup
@@ -106,6 +109,7 @@ jobs:
     name: Release
     needs: [version, publish]
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write  # Needed to create the release
     
@@ -132,6 +136,7 @@ jobs:
     name: Smoke PyPI
     needs: [version, publish]
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
