@@ -7,10 +7,10 @@ to run without real AWS credentials or network access.
 import json
 import os
 import pickle
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import boto3
 import pandas as pd
@@ -326,6 +326,25 @@ class TestFileWriter:
         df = pd.read_csv(temp_files["csv2"])
         assert len(df) == len(test_dataframes["big_df"])
 
+    def test_update_csv_compares_with_the_bucket_it_saves_to(
+        self,
+        writer: FileWriter,
+        s3_bucket: Any,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A longer file in the live bucket must not stop a save to the dev one."""
+        key = (tmp_path / "prices.csv").as_posix()
+        s3 = boto3.resource("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="live").put_object(Key=key, Body=b"open\n1\n2\n3\n")
+        monkeypatch.setattr(Store, "get_bucket_name", lambda self: "live")
+        writer.store.bucket_name = s3_bucket.name
+
+        writer.update_csv(key, pd.DataFrame({"open": [4, 5]}))
+
+        stored = s3_bucket.Object(key).get()["Body"].read()
+        assert stored == b"open\n4\n5\n"
+
     def test_update_csv_saves_alpaca_order_strings(
         self, reader: FileReader, writer: FileWriter, tmp_path: Path
     ) -> None:
@@ -621,8 +640,7 @@ class TestFileReader:
             },
             "GetObject",
         )
-        # update_csv reads through a FileReader of its own, so every Store
-        # gets the failing bucket.
+        # The reader and the writer each have a Store.
         monkeypatch.setattr(Store, "get_bucket", MagicMock(return_value=failing))
         new = pd.DataFrame({"date": ["2026-11-20", "2026-11-21"], "open": [2.0, 2.0]})
 
@@ -634,38 +652,26 @@ class TestFileReader:
         stored = s3_bucket.Object(key).get()["Body"].read().decode()
         assert len(stored.splitlines()) == 31
 
-    def test_update_df(
-        self,
-        reader: FileReader,
-        writer: FileWriter,
-        tmp_path: Path,
-        test_dataframes: dict[str, pd.DataFrame],
-    ) -> None:
-        """Test update_df merges new data with existing."""
-        writer.store.upload_file = MagicMock()
+    def test_update_df(self, reader: FileReader, tmp_path: Path) -> None:
+        """Test fetched rows replace the stored ones for their dates only."""
         reader.store.download_file = MagicMock()
-
-        # Save initial data
-        csv_path = str(tmp_path / "update_test.csv")
-        writer.save_csv(csv_path, test_dataframes["test_df"])
-
-        # Create new data with date column
-        new_data = pd.DataFrame(
-            [
-                {
-                    "symbol": "GOOG",
-                    "open": 1500.00,
-                    "volume": 300000,
-                    "date": "2021-01-01",
-                },
-            ]
+        path = tmp_path / "AAPL.csv"
+        path.write_text(
+            f"{C.TIME},{C.CLOSE}\n2026-11-18,10.0\n2026-11-19,11.0\n2026-11-20,12.0\n"
+        )
+        fetched = pd.DataFrame(
+            {
+                C.TIME: pd.to_datetime(["2026-11-20", "2026-11-23"]),
+                C.CLOSE: [12.5, 13.0],
+            }
         )
 
-        # Update - should merge old and new
-        result = reader.update_df(csv_path, new_data, "date")
+        merged = reader.update_df(str(path), fetched, C.TIME, C.DATE_FMT)
 
-        # Should contain data from both old and new
-        assert len(result) >= len(new_data)
+        assert merged.to_dict("list") == {
+            C.TIME: ["2026-11-18", "2026-11-19", "2026-11-20", "2026-11-23"],
+            C.CLOSE: [10.0, 11.0, 12.5, 13.0],
+        }
 
     def test_update_df_returns_rows_in_date_order(
         self, reader: FileReader, tmp_path: Path
@@ -721,7 +727,7 @@ class TestFileReader:
         )
 
         result = reader.update_df(csv_path, new_data, "date")
-        assert len(result) >= 1
+        pd.testing.assert_frame_equal(result, new_data)
 
     def test_update_df_without_new_orders_keeps_stored_orders(
         self, reader: FileReader, writer: FileWriter, tmp_path: Path
@@ -747,13 +753,10 @@ class TestFileReader:
         writer: FileWriter,
         s3_bucket: Any,
         tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Test a run that places no orders before any are stored saves nothing."""
-        # update_csv reads through a FileReader of its own, so every Store
-        # gets the mocked bucket, which stores no orders file.
-        monkeypatch.setattr(Store, "get_bucket_name", lambda self: s3_bucket.name)
         reader.store.bucket_name = s3_bucket.name
+        writer.store.bucket_name = s3_bucket.name
         writer.store.upload_file = MagicMock()
         path = tmp_path / "orders.csv"
 
@@ -778,21 +781,18 @@ class TestFileReader:
             )
 
     def test_data_in_timeframe(self, reader: FileReader) -> None:
-        """Test data_in_timeframe filters data correctly."""
-        # Create test data with dates
-        df = pd.DataFrame(
-            {
-                "date": pd.date_range("2020-01-01", periods=365, freq="D"),
-                "value": range(365),
-            }
-        )
+        """Test the window counts back from the date in New York."""
+        dates = ["2024-03-07", "2024-03-08", "2024-03-09"]
+        # 21:00 on the 9th in New York, which is already the 10th in UTC
+        evening = datetime(2024, 3, 10, 2, tzinfo=UTC)
 
-        # Filter to last 30 days (1m)
-        result = reader.data_in_timeframe(df, "date", "1m")
+        with patch("hyperdrive.FileOps.datetime") as clock:
+            clock.now.side_effect = lambda tz=UTC: evening.astimezone(tz)
+            result = reader.data_in_timeframe(
+                pd.DataFrame({"date": dates}), "date", "1d"
+            )
 
-        # Should have fewer rows than original
-        assert len(result) <= 31
-        assert "date" in result.columns
+        assert result["date"].tolist() == [pd.Timestamp(date) for date in dates[1:]]
 
     def test_data_in_timeframe_no_column(self, reader: FileReader) -> None:
         """Test data_in_timeframe returns unchanged df when column doesn't exist."""

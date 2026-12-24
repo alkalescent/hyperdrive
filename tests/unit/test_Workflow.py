@@ -55,8 +55,7 @@ class TestWorkFlow:
 
                 # Should be running since we just started
                 result = flow.is_workflow_running("ohlc")
-                # Result depends on timing - check it's a bool
-                assert isinstance(result, bool)
+                assert result is True
 
     def test_is_workflow_running_dividends(self) -> None:
         """Test is_workflow_running with dividends workflow."""

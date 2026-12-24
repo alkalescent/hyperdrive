@@ -306,7 +306,10 @@ class FileWriter:
             filename: Path to the CSV file.
             df: New DataFrame to save.
         """
-        if FileReader().check_update(filename, df):
+        reader = FileReader()
+        # The stored file is the one in the bucket that this writer saves to.
+        reader.store = self.store
+        if reader.check_update(filename, df):
             self.save_csv(filename, df)
 
     def remove_files(self, filenames: list[str]) -> None:

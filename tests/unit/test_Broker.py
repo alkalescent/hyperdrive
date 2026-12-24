@@ -237,6 +237,7 @@ class TestRobinhood:
         # Now get_names should use cached data
         names = rh.get_names(["AAPL"])
         assert names == ["Apple Inc."]
+        mock_robinhood.get_name_by_symbol.assert_not_called()
 
     def test_get_holdings(self, rh: Any, mock_robinhood: MagicMock) -> None:
         """Test getting holdings."""

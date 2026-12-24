@@ -1,6 +1,7 @@
 """Utility classes for object manipulation and dev environment configuration."""
 
 import os
+from types import ModuleType
 from typing import Any, TypeVar
 
 from . import Constants as C
@@ -29,28 +30,14 @@ class SwissArmyKnife:
         Returns:
             The modified object with replaced attribute values.
         """
-        try:
-            getattr(obj, find_key)
+        if hasattr(obj, find_key):
             setattr(obj, find_key, replace_val)
-            return obj
-        except AttributeError:
-            attrs = [
-                attr
-                for attr in dir(obj)
-                if not (attr.startswith("__") and attr.endswith("__"))
-            ]
-            for key in attrs:
-                try:
-                    setattr(
-                        obj,
-                        key,
-                        self.replace_attr(getattr(obj, key), find_key, replace_val),
-                    )
-                except AttributeError:
-                    # This happens for read-only attributes
-                    # like capitalize attr for a str obj
-                    pass
-            return obj
+        # A plain value, such as a str or a bool, has no __dict__. A module, such
+        # as Robinhood.api, leads to other modules and back to itself.
+        elif hasattr(obj, "__dict__") and not isinstance(obj, ModuleType):
+            for value in vars(obj).values():
+                self.replace_attr(value, find_key, replace_val)
+        return obj
 
     def use_dev(self, obj: T) -> T:
         """Configure an object to use the development S3 bucket.
