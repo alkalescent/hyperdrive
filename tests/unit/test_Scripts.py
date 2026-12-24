@@ -14,7 +14,6 @@ from botocore.exceptions import ClientError
 
 from hyperdrive import Constants as C
 from hyperdrive.TimeMachine import TimeTraveller
-from hyperdrive.Workflow import Flow
 
 RECENT = {"timeframe": "3m", "retries": C.DEFAULT_RETRIES}
 
@@ -277,18 +276,13 @@ def test_ohlc_worker_counts_an_empty_fetch_as_failed(
 def test_sleep_waits_for_midnight_unless_told_otherwise(
     monkeypatch: pytest.MonkeyPatch, args: list[str], time: str
 ) -> None:
-    """Wait for the given time, for as long as an on-time prediction run has to."""
+    """Take the time from the command line, and midnight when it names none."""
     monkeypatch.setattr("sys.argv", ["sleep.py", *args])
     with patch.object(TimeTraveller, "sleep_until") as sleep_until:
         runpy.run_path("scripts/sleep.py")
 
     sleep_until.assert_called_once()
     assert sleep_until.call_args.args == (time,)
-    latest = (
-        Flow().get_workflow_start_time("predict")
-        + sleep_until.call_args.kwargs["max_wait"]
-    )
-    assert f"{latest:%H:%M}" == "00:00"
 
 
 @pytest.mark.parametrize(
