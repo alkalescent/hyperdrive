@@ -5,9 +5,17 @@ name: Predict Signal
 
 on:
   schedule:
-    - cron: "00 22 * * *"
-    # 5:00pm EST / 22:00 UTC every day
-    # 2 hr before 00:00 UTC
+    # The signal is due at 00:00 UTC (7pm EST / 8pm EDT), and GitHub starts planned
+    # runs up to a day late. Of six a day, one usually starts in the 5.5 hours
+    # before midnight and waits (scripts/sleep.py), and the others find the signal
+    # saved and stop. Each has its own line, because a late line that names several
+    # hours skips some of them.
+    - cron: "27 0 * * *"
+    - cron: "27 4 * * *"
+    - cron: "27 8 * * *"
+    - cron: "27 12 * * *"
+    - cron: "27 16 * * *"
+    - cron: "27 20 * * *"
   workflow_dispatch:
     inputs:
       emit:
@@ -18,14 +26,19 @@ on:
 permissions:
   contents: read
 
-# A late run and the next one can reach the same midnight. The second waits.
+# Two runs can reach the same midnight. The later one waits for the first and then
+# finds the signal saved. By default a newer run replaces the one that waits, even
+# one started by hand.
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    # GitHub's limit. The wait for midnight takes up to 330 of these.
+    timeout-minutes: 360
     steps:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,7 +66,22 @@ jobs:
       - name: Sleep until 00:00 UTC
         run: uv run --frozen --no-dev python scripts/sleep.py 00:00
 
+      # After the wait, because the run before this one may have saved it by then.
+      # A start or a re-run by hand always predicts, and so does a run that cannot
+      # read when the signal was saved.
+      - name: Check for a saved signal
+        id: signal
+        if: github.event_name == 'schedule' && github.run_attempt == 1
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+        run: uv run --frozen --no-dev python scripts/check_signal.py
+
       - name: Predict signal
+        if: steps.signal.outputs.saved != 'true'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -67,6 +95,7 @@ jobs:
         run: uv run --frozen --no-dev python encrypted/predict_signal.py
 
       - name: Execute order
+        if: steps.signal.outputs.saved != 'true'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

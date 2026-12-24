@@ -1,13 +1,15 @@
 """Tests for the Workflow module."""
 
 import re
-from datetime import UTC, datetime
+import runpy
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
 
+from hyperdrive.TimeMachine import TimeTraveller
 from hyperdrive.Workflow import Flow
 
 flow = Flow()
@@ -36,9 +38,65 @@ def test_runs_never_overlap(name: str) -> None:
     assert concurrency["cancel-in-progress"] is False
 
 
-def test_every_waiting_release_is_kept() -> None:
-    """By default a newer run replaces the waiting one, and it may publish nothing."""
-    assert WORKFLOWS["release"]["concurrency"]["queue"] == "max"
+@pytest.mark.parametrize("name", ["predict", "release"])
+def test_every_waiting_run_is_kept(name: str) -> None:
+    """By default a newer run replaces the waiting one.
+
+    The newer release may publish nothing, and the waiting prediction may be one
+    that a person started.
+    """
+    assert WORKFLOWS[name]["concurrency"]["queue"] == "max"
+
+
+def longest_wait() -> timedelta:
+    """Run scripts/sleep.py without the wait, and read how long it can take."""
+    with patch.object(TimeTraveller, "sleep_until") as sleep_until:
+        runpy.run_path("scripts/sleep.py")
+    return sleep_until.call_args.kwargs["max_wait"]
+
+
+def test_a_prediction_waits_for_midnight_however_late_github_is() -> None:
+    """A delay that all planned starts share leaves one in reach of midnight."""
+    planned = []
+    for schedule in WORKFLOWS["predict"][True]["schedule"]:
+        # One hour to a line: a line that names several skips some when it is late.
+        minute, hour, *days = schedule["cron"].split()
+        planned.append(timedelta(hours=int(hour), minutes=int(minute)))
+        assert days == ["*", "*", "*"]
+        assert int(minute), "GitHub is busiest at the start of an hour"
+
+    wait = longest_wait()
+    for minutes in range(24 * 60):
+        delay = timedelta(minutes=minutes)
+        assert min(-(start + delay) % timedelta(days=1) for start in planned) <= wait
+
+
+def test_a_prediction_that_waits_ends_in_time() -> None:
+    """Keep half an hour of the job for the setup, the signal, and the order."""
+    limit = timedelta(minutes=WORKFLOWS["predict"]["jobs"]["build"]["timeout-minutes"])
+    assert limit <= timedelta(hours=6), "GitHub ends every job then"
+    assert longest_wait() + timedelta(minutes=30) <= limit
+
+
+def test_a_saved_signal_ends_a_planned_run() -> None:
+    """Look once the wait is over, and then neither predict, alert, nor order."""
+    steps = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
+    *_, sleep, check, predict, order = steps
+    assert "scripts/sleep.py" in sleep["run"]
+    assert "scripts/check_signal.py" in check["run"]
+    assert "encrypted/predict_signal.py" in predict["run"]
+    assert "scripts/execute_order.py" in order["run"]
+    for step in (predict, order):
+        assert step["if"] == f"steps.{check['id']}.outputs.saved != 'true'"
+
+    # A start or a re-run by hand never looks, and an error leaves no answer.
+    assert check["if"] == "github.event_name == 'schedule' && github.run_attempt == 1"
+    assert check["continue-on-error"] is True
+    # It looks where the prediction saves, and gets none of the other secrets.
+    names = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION")
+    assert check["env"] == {
+        name: predict["env"][name] for name in (*names, "S3_BUCKET")
+    }
 
 
 @pytest.mark.parametrize("name", SCHEDULED)

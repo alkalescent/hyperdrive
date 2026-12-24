@@ -3,17 +3,17 @@
 import importlib
 import runpy
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from botocore.exceptions import ClientError
 
 from hyperdrive import Constants as C
 from hyperdrive.TimeMachine import TimeTraveller
-from hyperdrive.Workflow import Flow
 
 RECENT = {"timeframe": "3m", "retries": C.DEFAULT_RETRIES}
 
@@ -276,18 +276,56 @@ def test_ohlc_worker_counts_an_empty_fetch_as_failed(
 def test_sleep_waits_for_midnight_unless_told_otherwise(
     monkeypatch: pytest.MonkeyPatch, args: list[str], time: str
 ) -> None:
-    """Wait for the given time, for as long as an on-time prediction run has to."""
+    """Take the time from the command line, and midnight when it names none."""
     monkeypatch.setattr("sys.argv", ["sleep.py", *args])
     with patch.object(TimeTraveller, "sleep_until") as sleep_until:
         runpy.run_path("scripts/sleep.py")
 
     sleep_until.assert_called_once()
     assert sleep_until.call_args.args == (time,)
-    latest = (
-        Flow().get_workflow_start_time("predict")
-        + sleep_until.call_args.kwargs["max_wait"]
-    )
-    assert f"{latest:%H:%M}" == "00:00"
+
+
+@pytest.mark.parametrize(
+    ("last_save", "saved"),
+    [("2026-12-24 23:59:59", "false"), ("2026-12-25 00:00:35", "true")],
+)
+def test_check_signal_finds_a_save_since_midnight(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, last_save: str, saved: str
+) -> None:
+    """Tell a later start of the same day that the first one saved the signal."""
+    module = load_script("scripts.check_signal")
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    now = datetime(2026, 12, 25, 0, 2, tzinfo=UTC)
+
+    with (
+        patch.object(module, "datetime") as clock,
+        patch.object(module.Store, "last_modified") as last_modified,
+    ):
+        clock.now.side_effect = now.astimezone
+        last_modified.return_value = datetime.fromisoformat(f"{last_save}+00:00")
+        module.main()
+
+    last_modified.assert_called_once_with(C.PathFinder().get_signals_path())
+    assert output.read_text() == f"saved={saved}\n"
+
+
+def test_check_signal_gives_no_answer_when_s3_refuses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fail the step and leave no output, so the run goes on and predicts."""
+    module = load_script("scripts.check_signal")
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    refusal = ClientError({"Error": {"Code": "403"}}, "HeadObject")
+
+    with (
+        patch.object(module.Store, "last_modified", side_effect=refusal),
+        pytest.raises(ClientError),
+    ):
+        module.main()
+
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("refused", [False, True])
