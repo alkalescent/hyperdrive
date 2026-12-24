@@ -339,9 +339,10 @@ def serve(fallback: responses.RequestsMock, headers: list[bytes]) -> None:
     }
 
     def answer(request: requests.PreparedRequest) -> tuple[int, dict[str, str], str]:
+        assert isinstance(request.body, bytes)
         replies = [
             {"id": call["id"], "result": methods[call["method"]](*call["params"])}
-            for call in json.loads(request.body or "[]")
+            for call in json.loads(request.body)
         ]
         # The protocol lets a batch come back in any order.
         return 200, {}, json.dumps(replies[::-1])
