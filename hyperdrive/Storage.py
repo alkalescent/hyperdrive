@@ -92,6 +92,31 @@ class Store:
         key = path.replace("\\", "/")
         bucket.upload_file(path, key)
 
+    def create_object(self, key: str, body: str) -> bool:
+        """Store text under a new key, and leave a key that exists as it is.
+
+        S3 decides which of several writers creates the key.
+
+        Args:
+            key: S3 key to create.
+            body: Text to store.
+
+        Returns:
+            True if this call created the key, False if it existed.
+
+        Raises:
+            ClientError: If S3 refuses the request for another reason.
+        """
+        bucket = self.get_bucket()
+        try:
+            bucket.put_object(Key=key.replace("\\", "/"), Body=body, IfNoneMatch="*")
+        except ClientError as error:
+            if error.response["Error"]["Code"] != "PreconditionFailed":
+                raise
+            return False
+        else:
+            return True
+
     def upload_dir(self, **kwargs: Any) -> None:
         """Upload all files in a directory to S3.
 

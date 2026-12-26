@@ -89,6 +89,12 @@ class TestPathFinder:
             "models", "latest", "orders.csv"
         )
 
+    def test_get_order_record_path(self) -> None:
+        """Test getting the path to the record of a signal's order."""
+        assert finder.get_order_record_path("2026-12-25") == os.path.join(
+            "models", "latest", "orders", "2026-12-25.json"
+        )
+
     def test_get_new_orders_path(self) -> None:
         """Test getting new orders CSV path for a provider."""
         assert finder.get_new_orders_path("binance") == os.path.join(

@@ -233,6 +233,25 @@ class TestStore:
 
         assert {path.name: path.read_text() for path in tmp_path.iterdir()} == local
 
+    def test_create_object_keeps_the_first(self, store: Store, s3_bucket: Any) -> None:
+        """Tell the writer that created a key from one that came later."""
+        assert store.create_object(r"models\latest\orders\a.json", "first") is True
+        assert store.create_object("models/latest/orders/a.json", "second") is False
+
+        saved = s3_bucket.Object("models/latest/orders/a.json").get()["Body"].read()
+        assert saved == b"first"
+
+    def test_create_object_raises_when_s3_refuses(self, store: Store) -> None:
+        """A write that S3 refuses for another reason says nothing about the key."""
+        conflict = ClientError(
+            {"Error": {"Code": "ConditionalRequestConflict"}}, "PutObject"
+        )
+        store.get_bucket = MagicMock()
+        store.get_bucket.return_value.put_object.side_effect = conflict
+
+        with pytest.raises(ClientError, match="ConditionalRequestConflict"):
+            store.create_object("models/latest/orders/a.json", "first")
+
     def test_delete_objects(self, store: Store, s3_bucket: Any) -> None:
         """Test deleting objects from S3."""
         # Add a test file first

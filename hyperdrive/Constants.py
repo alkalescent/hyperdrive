@@ -233,6 +233,8 @@ KRAKEN_TEST_SPEND = 0.005
 KRAKEN_POLL_DELAY = 3
 KRAKEN_ENDED_STATES = {"closed", "canceled", "expired"}
 KRAKEN_MAX_TRADE_IDS = 20  # in one QueryTrades request
+# Seconds after a signal's alerts in which its order may still leave
+MAX_ALERT_AGE = 1800
 
 
 class PathFinder:
@@ -380,6 +382,17 @@ class PathFinder:
             Path to the orders CSV file.
         """
         return os.path.join(MODELS_DIR, "latest", "orders.csv")
+
+    def get_order_record_path(self, date: str) -> str:
+        """Get the path to the record that a signal's order was placed.
+
+        Args:
+            date: Date of the signal (YYYY-MM-DD).
+
+        Returns:
+            Path to the JSON file for that date.
+        """
+        return os.path.join(MODELS_DIR, "latest", "orders", f"{date}.json")
 
     def get_new_orders_path(self, provider: str) -> str:
         """Get the path to new orders CSV for a provider.
