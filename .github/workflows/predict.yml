@@ -22,6 +22,10 @@ on:
         description: Send the signal on after saving it
         type: boolean
         default: true
+      planned:
+        description: Stop when the day's signal is saved, as a planned start does
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -67,11 +71,12 @@ jobs:
         run: uv run --frozen --no-dev python scripts/sleep.py 00:00
 
       # After the wait, because the run before this one may have saved it by then.
-      # A start or a re-run by hand always predicts, and so does a run that cannot
-      # read when the signal was saved.
+      # A re-run by hand always predicts, and so does a start by hand unless its
+      # input says that it is planned. A run that cannot read when the signal was
+      # saved predicts too, and fails at its end.
       - name: Check for a saved signal
         id: signal
-        if: github.event_name == 'schedule' && github.run_attempt == 1
+        if: (github.event_name == 'schedule' || inputs.planned) && github.run_attempt == 1
         continue-on-error: true
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -81,6 +86,7 @@ jobs:
         run: uv run --frozen --no-dev python scripts/check_signal.py
 
       - name: Predict signal
+        id: predict
         if: steps.signal.outputs.saved != 'true'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -94,8 +100,10 @@ jobs:
           RH_PASSWORD: ${{ secrets.RH_PASSWORD }}
         run: uv run --frozen --no-dev python encrypted/predict_signal.py
 
+      # Also after a failed prediction, whose alerts may be out by then. The script
+      # orders only when they are.
       - name: Execute order
-        if: steps.signal.outputs.saved != 'true'
+        if: ${{ !cancelled() && steps.predict.outcome != 'skipped' }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -107,3 +115,10 @@ jobs:
           KRAKEN_SECRET: ${{ secrets.KRAKEN_SECRET }}
           PREF_EXCHANGE: ${{ secrets.PREF_EXCHANGE }}
         run: uv run --frozen --no-dev python scripts/execute_order.py
+
+      # Last, so that a failed check delays neither the signal nor the order.
+      - name: Report a failed check
+        if: steps.signal.outcome == 'failure'
+        run: |
+          echo "::error::The signal is saved. The check before it failed, so this run may have repeated an earlier one."
+          exit 1
