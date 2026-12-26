@@ -263,8 +263,8 @@ class FileWriter:
         """Save a DataFrame as a CSV file and upload to S3.
 
         Accepts both pandas and polars DataFrames. polars writes a pandas
-        DataFrame unless it cannot convert one of its columns, in which case
-        pandas writes it.
+        DataFrame unless it cannot convert or write one of its columns, in which
+        case pandas writes it.
 
         Args:
             filename: Path to save the CSV file.
@@ -288,14 +288,13 @@ class FileWriter:
         self.store.finder.make_path(filename)
         try:
             # Convert to polars for faster CSV writing
-            df_pl = pl.from_pandas(data)
-        except (TypeError, ValueError):
+            pl.from_pandas(data).write_csv(filename)
+        except (TypeError, ValueError, pl.exceptions.ComputeError):
             # polars cannot convert an object column that mixes types, such as
             # stored float prices beside the numeric strings Alpaca returns for
-            # new orders. pandas writes such a frame as it did before polars.
+            # new orders, or write lists, such as the fills of a new order. pandas
+            # writes such a frame as it did before polars.
             data.to_csv(filename, index=False, lineterminator="\n")
-        else:
-            df_pl.write_csv(filename)
         self.store.upload_file(filename)
         return True
 
