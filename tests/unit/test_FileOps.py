@@ -392,6 +392,19 @@ class TestFileWriter:
         )
         pd.testing.assert_frame_equal(reader.load_csv(str(path)), saved)
 
+    def test_save_csv_writes_the_fills_of_an_order(
+        self, writer: FileWriter, tmp_path: Path
+    ) -> None:
+        """Test the first order in a file, whose fills no stored text comes before."""
+        writer.store.upload_file = MagicMock()
+        path = tmp_path / "orders.csv"
+        frame = pd.DataFrame({"orderId": ["O1"], "fills": [[{"price": "50000"}]]})
+
+        assert writer.save_csv(str(path), frame) is True
+
+        assert path.read_bytes() == b"orderId,fills\nO1,[{'price': '50000'}]\n"
+        writer.store.upload_file.assert_called_once_with(str(path))
+
     @pytest.mark.parametrize("name", list(CALLER_FRAMES))
     def test_save_csv_keeps_polars_output(
         self, writer: FileWriter, tmp_path: Path, name: str

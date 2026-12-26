@@ -1,18 +1,24 @@
 """Tests for the entry points in scripts/, and for util/keepalive.py."""
 
 import importlib
+import json
 import runpy
+from collections.abc import Generator
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
+import boto3
 import pandas as pd
 import pytest
 from botocore.exceptions import ClientError
+from moto import mock_aws
 
 from hyperdrive import Constants as C
+from hyperdrive.Exchange import Kraken
 from hyperdrive.TimeMachine import TimeTraveller
 
 RECENT = {"timeframe": "3m", "retries": C.DEFAULT_RETRIES}
@@ -444,3 +450,204 @@ def test_check_dist_refuses_missing_dir(tmp_path: Path) -> None:
     module = load_script("scripts.check_dist")
 
     assert module.main(["1.6.0", str(tmp_path / "dist")]) == 1
+
+
+class KrakenAccount:
+    """Kraken's answers to the signed requests of one account."""
+
+    def __init__(self) -> None:
+        """Start with dollars, some Bitcoin, and no orders."""
+        self.sent: list[dict[str, Any]] = []
+        self.orders: dict[str, dict[str, Any]] = {}
+        self.answers = True
+
+    def __call__(self, url: str, data: dict[str, Any] | None = None) -> Any:
+        """Answer one request, and fill an order as it arrives."""
+        data = data or {}
+        endpoint = url.rsplit("/", 1)[-1]
+        if endpoint == "AddOrder":
+            self.sent.append(data)
+            if "validate" in data:
+                return {"descr": {"order": "a test order"}}
+            order_id = f"O{len(self.sent)}"
+            self.orders[order_id] = {
+                "cl_ord_id": data["cl_ord_id"],
+                "opentm": 1766534460.0,
+                "closetm": 1766534460.0,
+                "descr": {
+                    "pair": "XBTUSD",
+                    "type": data["type"],
+                    "ordertype": "market",
+                },
+                "price": "50000.0",
+                "vol": data["volume"],
+                "vol_exec": "0.019948",
+                "status": "closed",
+                "trades": ["T1"],
+            }
+            return {"txid": [order_id]}
+        if endpoint == "QueryOrders" and not self.answers:
+            raise ConnectionError
+        ours = {
+            order_id: order
+            for order_id, order in self.orders.items()
+            if order["cl_ord_id"] == data.get("cl_ord_id")
+        }
+        return {
+            "Balance": {"XXBT": "0.01", "ZUSD": "1000.0"},
+            "TradeVolume": {"fees": {"XXBTZUSD": {"fee": "0.26"}}},
+            "OpenOrders": {"open": {}},
+            "ClosedOrders": {"closed": ours},
+            "QueryOrders": self.orders,
+            "QueryTrades": {"T1": {"price": "50000", "vol": "0.019948", "fee": "2.6"}},
+        }[endpoint]
+
+
+class TestExecuteOrder:
+    """Run the text of execute_order.py on the signals that a night leaves."""
+
+    DATE = "2026-12-23"
+    # The run saved the last date twice.
+    CHANGED = "Time,Sig\n2026-12-22,False\n2026-12-23,True\n2026-12-23,True\n"
+
+    @pytest.fixture
+    def bucket(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> Generator[Any, None, None]:
+        """Create the bucket of a live run, with a new signal and its alerts."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(C, "TEST", False)
+        monkeypatch.setattr(C, "DEV", False)
+        monkeypatch.setattr(C, "PREF_EXCHANGE", None)
+        for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "KRAKEN_KEY"):
+            monkeypatch.setenv(name, "testing")
+        for name in ("KRAKEN_SECRET", "BINANCE_KEY", "BINANCE_SECRET"):
+            monkeypatch.setenv(name, "testing")
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+        monkeypatch.setenv("S3_BUCKET", "test-bucket")
+        with mock_aws():
+            bucket = boto3.resource("s3").Bucket("test-bucket")
+            bucket.create()
+            bucket.put_object(Key="models/latest/signals.csv", Body=self.CHANGED)
+            sent = f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}"
+            record = {"Date": self.DATE, "Signal": C.BUY, "Sent": sent}
+            bucket.put_object(Key="data/api/alerts.json", Body=json.dumps(record))
+            yield bucket
+
+    @pytest.fixture
+    def kraken(self, monkeypatch: pytest.MonkeyPatch) -> KrakenAccount:
+        """Answer for Kraken, whose pair takes 50 cents and more."""
+        account = KrakenAccount()
+        pair = {"lot_decimals": 8, "cost_decimals": 5, "costmin": "0.5"}
+        monkeypatch.setattr(Kraken, "make_auth_req", account)
+        monkeypatch.setattr(Kraken, "get_asset_pair", lambda *_: pair)
+        monkeypatch.setattr(Kraken, "get_price", lambda *_: 50000.0)
+        return account
+
+    def run(self, trading: bool = True) -> None:
+        """Run the script as it is, or without the line that disables trading."""
+        path = Path(C.__file__).parents[1] / "scripts" / "execute_order.py"
+        text = path.read_text(encoding="utf-8")
+        switch = "should_order = False  # disable trading\n"
+        assert text.count(switch) == 1
+        exec(compile(text.replace(switch, "") if trading else text, path, "exec"), {})
+
+    def rows(self) -> pd.DataFrame:
+        """Read the orders file that the run wrote."""
+        return pd.read_csv("models/latest/orders.csv")
+
+    def test_trading_is_disabled(self, bucket: Any, kraken: KrakenAccount) -> None:
+        """Neither order nor write anything, whatever the signals say."""
+        before = {item.key for item in bucket.objects.all()}
+
+        self.run(trading=False)
+
+        assert kraken.sent == []
+        assert {item.key for item in bucket.objects.all()} == before
+
+    def test_new_signal_gets_one_order_and_one_row(
+        self, bucket: Any, kraken: KrakenAccount
+    ) -> None:
+        """A second run on the same signals changes nothing."""
+        self.run()
+        self.run()
+
+        (order,) = kraken.sent
+        assert (order["type"], order["volume"]) == ("buy", "997.40000")
+        assert order["cl_ord_id"] == f"hd-{self.DATE}"
+        (row,) = self.rows().to_dict("records")
+        assert (row[C.TIME], row["orderId"]) == (self.DATE, "O1")
+        assert (row["exchange"], row["side"]) == (C.KRAKEN, C.BUY)
+
+    def test_later_run_saves_the_order_of_one_that_stopped(
+        self, bucket: Any, kraken: KrakenAccount, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The first run placed the order and then could not read it."""
+        monkeypatch.setattr(C, "ORDER_FILL_TIMEOUT", 0)
+        kraken.answers = False
+        with pytest.raises(TimeoutError):
+            self.run()
+        assert not Path("models/latest/orders.csv").exists()
+
+        kraken.answers = True
+        self.run()
+        assert len(kraken.sent) == 1
+        assert self.rows()["orderId"].tolist() == ["O1"]
+
+    def test_binance_gets_the_order_if_preferred(
+        self, bucket: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Order dollars' worth of Bitcoin there, and record it alike."""
+        monkeypatch.setattr(C, "PREF_EXCHANGE", C.BINANCE)
+        client = MagicMock(SIDE_BUY=C.BUY)
+        client.get_symbol_info.return_value = {"quoteAssetPrecision": 2, "filters": []}
+        client.get_asset_balance.return_value = {"free": "1000"}
+        client.create_order.return_value = {"orderId": 7}
+        client.get_order.return_value = {"orderId": 7}
+        with patch("hyperdrive.Exchange.Client", return_value=client):
+            self.run()
+            self.run()
+
+        client.create_order.assert_called_once()
+        order = client.create_order.call_args.kwargs
+        assert (order["symbol"], order["quoteOrderQty"]) == ("BTCUSD", "999.00")
+        (row,) = self.rows().to_dict("records")
+        assert row == {"orderId": 7, "exchange": C.BINANCE, C.TIME: self.DATE}
+
+    @pytest.mark.parametrize(
+        "signals",
+        [
+            "Time,Sig\n2026-12-22,True\n2026-12-23,True\n",
+            # The first of the two runs on the last date saw another side.
+            "Time,Sig\n2026-12-22,True\n2026-12-23,False\n2026-12-23,True\n",
+        ],
+        ids=["same side", "same side after a correction"],
+    )
+    def test_unchanged_signal_gets_no_order(
+        self, bucket: Any, kraken: KrakenAccount, signals: str
+    ) -> None:
+        """Compare the last two dates."""
+        bucket.put_object(Key="models/latest/signals.csv", Body=signals)
+        self.run()
+        assert kraken.sent == []
+
+    def test_no_order_before_the_alerts(
+        self, bucket: Any, kraken: KrakenAccount
+    ) -> None:
+        """Fail the run, since the new signal has no order."""
+        bucket.Object("data/api/alerts.json").delete()
+        with pytest.raises(RuntimeError, match="are not out"):
+            self.run()
+        assert kraken.sent == []
+
+    def test_test_order_leaves_no_record(
+        self, bucket: Any, kraken: KrakenAccount, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A test run can point at the live bucket."""
+        monkeypatch.setattr(C, "TEST", True)
+        before = {item.key for item in bucket.objects.all()}
+
+        self.run()
+
+        assert [order["validate"] for order in kraken.sent] == [True]
+        assert {item.key for item in bucket.objects.all()} == before

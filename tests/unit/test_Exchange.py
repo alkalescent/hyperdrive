@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import responses
+from binance.exceptions import BinanceAPIException
 
 from hyperdrive import Constants as C
 from hyperdrive.Exchange import UnfilledOrderError
@@ -124,7 +125,11 @@ def mock_binance_client(mock_env_vars: None) -> Generator[MagicMock, None, None]
             "baseAssetPrecision": 8,
             "quoteAssetPrecision": 4,
             "filters": [
-                {"filterType": "LOT_SIZE", "stepSize": "0.00000100"},
+                {
+                    "filterType": "LOT_SIZE",
+                    "minQty": "0.00001000",
+                    "stepSize": "0.00000100",
+                },
                 {"filterType": "MIN_NOTIONAL", "minNotional": "10.0000"},
             ],
         }
@@ -173,6 +178,7 @@ def mock_kraken_api(
                         "lot_decimals": 8,
                         "cost_decimals": 5,
                         "ordermin": "0.0001",
+                        "costmin": "0.5",
                     }
                 },
                 "error": [],
@@ -422,7 +428,7 @@ class TestBinance:
         """Test buy order."""
         mock_binance_client.create_test_order.return_value = {}
 
-        binance.order("BTC", "USD", "buy", 0.01, test=True)
+        binance.order("BTC", "USD", "buy", 0.02, test=True)
 
         # Verify the client was called correctly
         mock_binance_client.get_symbol_info.assert_called_with("BTCUSD")
@@ -657,6 +663,195 @@ class TestKraken:
             C.API_TIMEOUT,
             C.API_TIMEOUT,
         ]
+
+
+class TestOrderSize:
+    """Tests for orders that the balance pays and the exchange takes."""
+
+    @pytest.mark.parametrize(
+        ("amount", "places", "text"),
+        [
+            (0.123456789, 8, "0.12345678"),
+            (999.996, 2, "999.99"),
+            (0.00000001, 8, "0.00000001"),
+            (25.0, 0, "25"),
+        ],
+    )
+    def test_round_down(
+        self, kraken: Any, amount: float, places: int, text: str
+    ) -> None:
+        """Never write more than the amount, nor an exponent."""
+        assert kraken.round_down(amount, places) == text
+
+    def test_check_size(self, kraken: Any) -> None:
+        """Take the minimum itself, and nothing below it or without a size."""
+        kraken.check_size("XXBTZUSD", "0.50000", "0.5")
+        for size, minimum in (("0.49999", "0.5"), ("0.00000000", 0), (-0.1, 0)):
+            with pytest.raises(ValueError, match="too small for an order on XXBTZUSD"):
+                kraken.check_size("XXBTZUSD", size, minimum)
+
+    def test_a_free_order_stays_within_the_balance(
+        self, kraken: Any, binance: Any, mock_binance_client: MagicMock
+    ) -> None:
+        """Without a fee, rounding to the nearest would ask for more than there is."""
+        balances = {"XXBT": 0.123456789, "ZUSD": 25.123456789}
+        kraken.get_balance = MagicMock(return_value=balances)
+        kraken.get_fee = MagicMock(return_value=0)
+        assert kraken.build_order("XXBT", "ZUSD", "sell")["volume"] == "0.12345678"
+        assert kraken.build_order("XXBT", "ZUSD", "buy")["volume"] == "25.12345"
+
+        mock_binance_client.get_asset_balance.return_value = {"free": "25.12999"}
+        with patch.object(C, "BINANCE_FEE", 0):
+            order = binance.build_order("BTC", "USD", "buy")
+        assert order["quoteOrderQty"] == "25.1299"
+
+    @pytest.mark.parametrize(
+        ("side", "balances"),
+        [
+            ("buy", {"ZUSD": 0.5}),
+            ("buy", {"XXBT": 1.0}),
+            ("sell", {"XXBT": 0.0001}),
+            ("sell", {"ZUSD": 1000.0}),
+        ],
+        ids=[
+            "little to buy with",
+            "none to buy with",
+            "little to sell",
+            "none to sell",
+        ],
+    )
+    def test_kraken_order_too_small_is_not_sent(
+        self,
+        kraken: Any,
+        mock_kraken_api: responses.RequestsMock,
+        side: str,
+        balances: dict[str, float],
+    ) -> None:
+        """The fee takes these balances below the pair's minimum."""
+        kraken.get_balance = MagicMock(return_value=balances)
+
+        with pytest.raises(ValueError, match="too small"):
+            kraken.order("XXBT", "ZUSD", side)
+
+        urls = [str(call.request.url) for call in mock_kraken_api.calls]
+        assert not [url for url in urls if "AddOrder" in url]
+
+    @pytest.mark.parametrize(
+        ("side", "balance"),
+        [
+            ("buy", {"free": "10.00"}),
+            ("buy", None),
+            ("sell", {"free": "0.00001"}),
+            ("sell", None),
+        ],
+    )
+    def test_binance_order_too_small_is_not_sent(
+        self,
+        binance: Any,
+        mock_binance_client: MagicMock,
+        side: str,
+        balance: dict[str, str] | None,
+    ) -> None:
+        """The fee takes these balances below the symbol's minimum."""
+        mock_binance_client.get_asset_balance.return_value = balance
+
+        with pytest.raises(ValueError, match="too small"):
+            binance.order("BTC", "USD", side)
+
+        mock_binance_client.create_order.assert_not_called()
+
+    def test_binance_minimum_goes_by_either_name(
+        self, binance: Any, mock_binance_client: MagicMock
+    ) -> None:
+        """Read the least value of an order from the NOTIONAL filter as well."""
+        info = mock_binance_client.get_symbol_info.return_value
+        info["filters"][1]["filterType"] = "NOTIONAL"
+
+        with pytest.raises(ValueError, match="too small"):
+            binance.order("BTC", "USD", "buy", 0.01)
+
+
+class TestClientId:
+    """Tests for finding an order by an ID of our own."""
+
+    ID = "hd-2026-12-25"
+
+    def test_kraken_order_carries_the_id(
+        self, kraken: Any, mock_kraken_api: responses.RequestsMock
+    ) -> None:
+        """Send the ID with the order, and none when there is none."""
+        kraken.place_order(kraken.build_order("XXBT", "ZUSD", "buy", client_id=self.ID))
+
+        body = urllib.parse.parse_qs(str(mock_kraken_api.calls[-1].request.body))
+        assert body["cl_ord_id"] == [self.ID]
+        assert "cl_ord_id" not in kraken.build_order("XXBT", "ZUSD", "buy")
+
+    @pytest.mark.parametrize(
+        ("open_ids", "closed_ids", "found"),
+        [
+            (["A"], [], {"txid": ["A"]}),
+            ([], ["A"], {"txid": ["A"]}),
+            # It closed between the two requests.
+            (["A"], ["A"], {"txid": ["A"]}),
+            ([], [], None),
+        ],
+    )
+    def test_kraken_finds_an_order(
+        self,
+        kraken: Any,
+        open_ids: list[str],
+        closed_ids: list[str],
+        found: dict[str, list[str]] | None,
+    ) -> None:
+        """Look among open and closed orders, and answer as place_order does."""
+        kraken.make_auth_req = MagicMock(
+            side_effect=[
+                {"open": {id: {} for id in open_ids}},
+                {"closed": {id: {} for id in closed_ids}, "count": len(closed_ids)},
+            ]
+        )
+
+        assert kraken.find_order(self.ID, "XXBTZUSD") == found
+        assert [call.args for call in kraken.make_auth_req.call_args_list] == [
+            ("/0/private/OpenOrders", {"cl_ord_id": self.ID}),
+            ("/0/private/ClosedOrders", {"cl_ord_id": self.ID}),
+        ]
+
+    def test_kraken_does_not_choose_between_two_orders(self, kraken: Any) -> None:
+        """Kraken lets a closed order's ID be used again."""
+        kraken.make_auth_req = MagicMock(
+            side_effect=[{"open": {"A": {}}}, {"closed": {"B": {}}}]
+        )
+        with pytest.raises(RuntimeError, match=f"2 orders have the ID {self.ID}"):
+            kraken.find_order(self.ID, "XXBTZUSD")
+
+    def test_binance_order_carries_the_id(
+        self, binance: Any, mock_binance_client: MagicMock
+    ) -> None:
+        """Send the ID with the order, and none when there is none."""
+        binance.place_order(binance.build_order("BTC", "USD", "buy", client_id=self.ID))
+
+        sent = mock_binance_client.create_order.call_args.kwargs
+        assert sent["newClientOrderId"] == self.ID
+        assert "newClientOrderId" not in binance.build_order("BTC", "USD", "buy")
+
+    def test_binance_finds_an_order(
+        self, binance: Any, mock_binance_client: MagicMock
+    ) -> None:
+        """Ask by the ID, and tell a missing order from a request that failed."""
+        find = mock_binance_client.get_order
+        find.return_value = SAMPLE_BINANCE_ORDER
+        assert binance.find_order(self.ID, "BTCUSD") == SAMPLE_BINANCE_ORDER
+        find.assert_called_once_with(symbol="BTCUSD", origClientOrderId=self.ID)
+
+        missing = '{"code": -2013, "msg": "Order does not exist."}'
+        find.side_effect = BinanceAPIException(MagicMock(), 400, missing)
+        assert binance.find_order(self.ID, "BTCUSD") is None
+
+        refused = '{"code": -1003, "msg": "Too many requests."}'
+        find.side_effect = BinanceAPIException(MagicMock(), 429, refused)
+        with pytest.raises(BinanceAPIException, match="Too many requests"):
+            binance.find_order(self.ID, "BTCUSD")
 
 
 class TestKrakenAwaitOrder:
@@ -940,7 +1135,7 @@ class TestBinanceEdgeCases:
         """Test order in real mode (not test)."""
         mock_binance_client.create_order.return_value = SAMPLE_BINANCE_ORDER.copy()
 
-        result = binance.order("BTC", "USD", "buy", 0.01, test=False)
+        result = binance.order("BTC", "USD", "buy", 0.02, test=False)
 
         mock_binance_client.create_order.assert_called_once()
         assert "orderId" in result

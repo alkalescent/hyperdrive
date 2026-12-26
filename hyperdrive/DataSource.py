@@ -701,7 +701,7 @@ class MarketData:
         Returns:
             DataFrame with NDX constituents.
         """
-        date = date or datetime.now()
+        date = date or datetime.now(C.TZ)
         date_str = self.traveller.convert_date(date)
         df = self.get_saved_ndx()
         return self.standardize_ndx(df[df[C.TIME] <= date_str] if C.TIME in df else df)
@@ -727,7 +727,7 @@ class MarketData:
                     f"(Nasdaq: {nasdaq_error}; Wikipedia: {wikipedia_error})"
                 ) from wikipedia_error
             LOGGER.warning("Using Wikipedia NDX constituent fallback")
-        today = datetime.today().strftime(C.DATE_FMT)
+        today = datetime.now(C.TZ).strftime(C.DATE_FMT)
         return pd.DataFrame(
             {
                 C.TIME: len(symbols) * [today],
@@ -786,7 +786,7 @@ class MarketData:
             updated = datetime.strptime(timestamp, "%b %d, %Y %I:%M %p")
         except ValueError:
             updated = datetime.strptime(timestamp, "%b %d, %Y")
-        age = (datetime.today().date() - updated.date()).days
+        age = (datetime.now(C.TZ).date() - updated.date()).days
         if age < 0 or age > NDX_MAX_API_AGE_DAYS:
             raise ValueError(f"Nasdaq response is {age} days old")
         return self._validate_ndx_symbols(pd.DataFrame(rows), "symbol", "Nasdaq")
@@ -829,7 +829,7 @@ class MarketData:
         saved = self.get_saved_ndx()
         before = set(self.standardize_ndx(saved)[C.SYMBOL])
         after = set(self.get_latest_ndx(**kwargs)[C.SYMBOL])
-        today = datetime.now().strftime(C.DATE_FMT)
+        today = datetime.now(C.TZ).strftime(C.DATE_FMT)
         minus, plus = self.calculator.get_difference(before, after)
         union = list(minus.union(plus))
         to_append = pd.DataFrame(
@@ -883,7 +883,7 @@ class Indices(MarketData):
         Returns:
             DataFrame with NDX constituents.
         """
-        date = date or datetime.now()
+        date = date or datetime.now(C.TZ)
         old = super().get_ndx(date)
         date_str = self.traveller.convert_date(date)
         new = self.get_latest_ndx()

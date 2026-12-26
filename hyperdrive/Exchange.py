@@ -7,11 +7,13 @@ import os
 import time
 import urllib.parse
 from collections.abc import Callable, Iterable
+from decimal import ROUND_DOWN, Decimal
 from time import monotonic, sleep
 from typing import Any
 
 import requests
 from binance import Client
+from binance.exceptions import BinanceAPIException
 from binance.helpers import round_step_size
 from dotenv import find_dotenv, load_dotenv
 
@@ -56,6 +58,35 @@ class CEX:
             Combined trading pair (e.g., 'BTCUSD').
         """
         return f"{base}{quote}"
+
+    def round_down(self, amount: float, places: int) -> str:
+        """Write an amount with a number of decimal places.
+
+        Rounded to the nearest, it could be more than the balance it comes from.
+
+        Args:
+            amount: Amount to write.
+            places: Decimal places to keep.
+
+        Returns:
+            The amount as text, never above what was given.
+        """
+        step = Decimal(1).scaleb(-places)
+        return f"{Decimal(str(amount)).quantize(step, ROUND_DOWN):f}"
+
+    def check_size(self, pair: str, size: str | float, minimum: str | float) -> None:
+        """Refuse an order that is empty or below the exchange's minimum.
+
+        Args:
+            pair: Trading pair symbol.
+            size: Size of the order.
+            minimum: Smallest size that the exchange takes, in the same currency.
+
+        Raises:
+            ValueError: If the order is too small.
+        """
+        if float(size) <= 0 or float(size) < float(minimum):
+            raise ValueError(f"The balance is too small for an order on {pair}")
 
 
 class AlpacaEx(CEX):
@@ -511,40 +542,60 @@ class Kraken(CEX):
 
         Returns:
             Order response.
+        """
+        return self.place_order(self.build_order(base, quote, side, spend_ratio, test))
+
+    def build_order(
+        self,
+        base: str,
+        quote: str,
+        side: str,
+        spend_ratio: float = 1,
+        test: bool = False,
+        client_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Size a market order without sending it.
+
+        Args:
+            base: Base currency.
+            quote: Quote currency.
+            side: 'buy' or 'sell'.
+            spend_ratio: Fraction of balance to use.
+            test: Validate order without executing.
+            client_id: ID of our own that find_order can find the order by.
+
+        Returns:
+            The request for place_order.
 
         Raises:
             Exception: If side is not BUY or SELL.
+            ValueError: If the balance is too small for an order.
         """
         pair = self.create_pair(base, quote)
         pair_info = self.get_asset_pair(pair)
         fee = self.get_fee(pair) / 100
         spend_ratio = spend_ratio - fee
         side = side.lower()
-        access = "private"
-        endpoint = "AddOrder"
-        parts = [
-            "",
-            self.version,
-            access,
-            endpoint,
-        ]
-        url = "/".join(parts)
 
         oflags = ["nompp"]
         balance_label = base
         precision_label = "lot_decimals"
+        minimum_label = "ordermin"
 
         if side.upper() == C.BUY:
+            # viqc makes the volume an amount of the quote currency
             oflags.append("viqc")
             balance_label = quote
             precision_label = "cost_decimals"
+            minimum_label = "costmin"
         elif side.upper() != C.SELL:
             raise Exception("Need to specify BUY or SELL side for order")
 
-        balance = self.get_balance()[balance_label]
+        # An asset that is missing from the answer has no balance
+        balance = self.get_balance().get(balance_label, 0)
         amount = spend_ratio * balance
-        precision = pair_info[precision_label]
-        volume = "{:0.0{}f}".format(amount, precision)
+        volume = self.round_down(amount, pair_info[precision_label])
+        self.check_size(pair, volume, pair_info.get(minimum_label, 0))
 
         data: dict[str, Any] = {
             "ordertype": "market",
@@ -557,8 +608,52 @@ class Kraken(CEX):
         # and keep a live order from depending on how Kraken reads "False".
         if test or self.test:
             data["validate"] = True
-        response = self.make_auth_req(url, data)
+        if client_id:
+            data["cl_ord_id"] = client_id
+        return data
+
+    def place_order(self, order: dict[str, Any]) -> Any:
+        """Send an order that build_order sized.
+
+        Args:
+            order: The request from build_order.
+
+        Returns:
+            Order response.
+        """
+        access = "private"
+        endpoint = "AddOrder"
+        parts = [
+            "",
+            self.version,
+            access,
+            endpoint,
+        ]
+        url = "/".join(parts)
+        response = self.make_auth_req(url, order)
         return response
+
+    def find_order(self, client_id: str, pair: str) -> dict[str, Any] | None:
+        """Find the order that was placed with an ID of our own.
+
+        Args:
+            client_id: The client_id that build_order was given.
+            pair: Trading pair symbol. Kraken does not ask for it.
+
+        Returns:
+            Its transaction ID as place_order returns it, or None without an order.
+
+        Raises:
+            RuntimeError: If more than one order has the ID.
+        """
+        orders: dict[str, Any] = {}
+        # In this order, one that closes between the two requests is not missed
+        for endpoint, state in (("OpenOrders", "open"), ("ClosedOrders", "closed")):
+            url = "/".join(["", self.version, "private", endpoint])
+            orders |= self.make_auth_req(url, {"cl_ord_id": client_id})[state]
+        if len(orders) > 1:
+            raise RuntimeError(f"{len(orders)} orders have the ID {client_id}")
+        return {"txid": list(orders)} if orders else None
 
     def handle_response(self, response: requests.Response) -> Any:
         """Handle API response and check for errors.
@@ -849,9 +944,33 @@ class Binance(CEX):
 
         Returns:
             Order response data.
+        """
+        order = self.build_order(base, quote, side, spend_ratio)
+        return self.place_order(order, test)
+
+    def build_order(
+        self,
+        base: str,
+        quote: str,
+        side: str,
+        spend_ratio: float = 1,
+        client_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Size a market order without sending it.
+
+        Args:
+            base: Base currency.
+            quote: Quote currency.
+            side: 'BUY' or 'SELL'.
+            spend_ratio: Fraction of balance to use.
+            client_id: ID of our own that find_order can find the order by.
+
+        Returns:
+            The request for place_order.
 
         Raises:
             Exception: If side is not BUY or SELL.
+            ValueError: If the balance is too small for an order.
         """
         # fee is 0.1%, so max spend_ratio is 99.9%
         spend_ratio = spend_ratio - C.BINANCE_FEE
@@ -864,41 +983,78 @@ class Binance(CEX):
             validated_symbol_info = symbol_info
         else:
             raise Exception(f"Symbol info not found for {pair}")
+        filters = {
+            filter["filterType"]: filter for filter in validated_symbol_info["filters"]
+        }
 
         if side == C.SELL:
             side = self.client.SIDE_SELL
             balance_label = base
             quantity_label = "quantity"
-            filters = validated_symbol_info["filters"]
-            step_size = None
-            for filter in filters:
-                if filter["filterType"] == "LOT_SIZE":
-                    step_size = float(filter["stepSize"])
-            if step_size is None:
+            if "LOT_SIZE" not in filters:
                 raise ValueError(f"Symbol info for {pair} has no LOT_SIZE filter")
+            step_size = float(filters["LOT_SIZE"]["stepSize"])
+            minimum = filters["LOT_SIZE"].get("minQty", 0)
         elif side == C.BUY:
             side = self.client.SIDE_BUY
             balance_label = quote
             quantity_label = "quoteOrderQty"
             precision = int(validated_symbol_info["quoteAssetPrecision"])
+            # Either filter holds the least value of an order
+            notional = filters.get("NOTIONAL") or filters.get("MIN_NOTIONAL") or {}
+            minimum = notional.get("minNotional", 0)
         else:
             raise Exception("Need to specify BUY or SELL side for order")
 
-        balance = float(self.client.get_asset_balance(balance_label)["free"])
-        amount = spend_ratio * balance
+        # None for an asset that is missing from the account
+        balance = self.client.get_asset_balance(balance_label) or {"free": 0}
+        amount = spend_ratio * float(balance["free"])
 
         if side == C.BUY:
-            quantity = "{:0.0{}f}".format(amount, precision)
+            quantity = self.round_down(amount, precision)
         else:
             quantity = round_step_size(amount, step_size)
+        self.check_size(pair, quantity, minimum)
 
         params[quantity_label] = quantity
 
         params["side"] = side
-        fx = self.client.create_test_order if test else self.client.create_order
+        if client_id:
+            params["newClientOrderId"] = client_id
+        return params
 
-        order = fx(**params)
-        return order
+    def place_order(self, order: dict[str, Any], test: bool = False) -> dict[str, Any]:
+        """Send an order that build_order sized.
+
+        Args:
+            order: The request from build_order.
+            test: Validate order without executing.
+
+        Returns:
+            Order response data.
+        """
+        fx = self.client.create_test_order if test else self.client.create_order
+        return fx(**order)
+
+    def find_order(self, client_id: str, pair: str) -> dict[str, Any] | None:
+        """Find the order that was placed with an ID of our own.
+
+        Args:
+            client_id: The client_id that build_order was given.
+            pair: Trading pair symbol.
+
+        Returns:
+            The order without its fills, or None without an order.
+
+        Raises:
+            BinanceAPIException: If Binance refuses the request for another reason.
+        """
+        try:
+            return self.client.get_order(symbol=pair, origClientOrderId=client_id)
+        except BinanceAPIException as error:
+            if error.code != C.BINANCE_NO_SUCH_ORDER:
+                raise
+            return None
 
 
 # TODO: nightly pipeline. Fetch the most recent data at 9pm EST, predict with the

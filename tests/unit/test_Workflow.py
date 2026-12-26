@@ -81,22 +81,34 @@ def test_a_prediction_that_waits_ends_in_time() -> None:
 def test_a_saved_signal_ends_a_planned_run() -> None:
     """Look once the wait is over, and then neither predict, alert, nor order."""
     steps = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
-    *_, sleep, check, predict, order = steps
+    *_, sleep, check, predict, order, _ = steps
     assert "scripts/sleep.py" in sleep["run"]
     assert "scripts/check_signal.py" in check["run"]
     assert "encrypted/predict_signal.py" in predict["run"]
     assert "scripts/execute_order.py" in order["run"]
-    for step in (predict, order):
-        assert step["if"] == f"steps.{check['id']}.outputs.saved != 'true'"
+    assert predict["if"] == f"steps.{check['id']}.outputs.saved != 'true'"
+    # A prediction that failed may have sent its alerts, which the order waits for.
+    predicted = f"steps.{predict['id']}.outcome != 'skipped'"
+    assert order["if"] == f"${{{{ !cancelled() && {predicted} }}}}"
 
-    # A start or a re-run by hand never looks, and an error leaves no answer.
-    assert check["if"] == "github.event_name == 'schedule' && github.run_attempt == 1"
-    assert check["continue-on-error"] is True
+    # A re-run by hand never looks, and a start by hand only if it asks to.
+    planned = "(github.event_name == 'schedule' || inputs.planned)"
+    assert check["if"] == f"{planned} && github.run_attempt == 1"
+    choice = WORKFLOWS["predict"][True]["workflow_dispatch"]["inputs"]["planned"]
+    assert (choice["type"], choice["default"]) == ("boolean", False)
     # It looks where the prediction saves, and gets none of the other secrets.
     names = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION")
     assert check["env"] == {
         name: predict["env"][name] for name in (*names, "S3_BUCKET")
     }
+
+
+def test_a_failed_check_fails_the_run_after_the_order() -> None:
+    """An error leaves no answer, so the run predicts and orders without one."""
+    *_, check, _, _, report = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
+    assert check["continue-on-error"] is True
+    assert report["if"] == f"steps.{check['id']}.outcome == 'failure'"
+    assert report["run"].splitlines()[-1] == "exit 1"
 
 
 @pytest.mark.parametrize("name", SCHEDULED)
