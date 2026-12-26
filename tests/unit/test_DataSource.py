@@ -6,10 +6,10 @@ testing.
 """
 
 from collections.abc import Callable, Generator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 from unittest.mock import MagicMock, call, patch
 
 import numpy as np
@@ -127,7 +127,7 @@ def nasdaq_ndx_payload(
             "totalrecords": totalrecords
             if isinstance(totalrecords, int)
             else len(symbols),
-            "date": updated or datetime.today().strftime("%b %d, %Y %I:%M %p"),
+            "date": updated or datetime.now(C.TZ).strftime("%b %d, %Y %I:%M %p"),
             "data": {
                 "rows": [
                     {"symbol": symbol, "companyName": f"{symbol} Company"}
@@ -326,7 +326,7 @@ def indices(mock_file_ops: dict[str, MagicMock]) -> Any:
             C.DELTA: ["+", "+", "-"],
         }
     )
-    today = datetime.today().strftime(C.DATE_FMT)
+    today = datetime.now(C.TZ).strftime(C.DATE_FMT)
     live = pd.DataFrame(
         {C.TIME: [today] * 2, C.SYMBOL: ["AAPL", "NVDA"], C.DELTA: ["+"] * 2}
     )
@@ -730,7 +730,7 @@ class TestLatestNdx:
             responses.GET,
             self.nasdaq_url,
             json=nasdaq_ndx_payload(
-                symbols, updated=datetime.today().strftime("%b %d, %Y")
+                symbols, updated=datetime.now(C.TZ).strftime("%b %d, %Y")
             ),
             status=200,
         )
@@ -799,6 +799,69 @@ class TestLatestNdx:
 
         with pytest.raises(RuntimeError, match="No NDX constituent source succeeded"):
             market_data.get_latest_ndx(retries=1)
+
+
+class NewYearInUTC(datetime):
+    """A machine's clock on January 1 in UTC, and still the old year in New York."""
+
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> Self:
+        """Give the zone's time, or the machine's without a zone."""
+        moment = cls(2027, 1, 1, 2, tzinfo=UTC)
+        return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
+
+    @classmethod
+    def today(cls) -> Self:
+        """Give the machine's time."""
+        return cls.now()
+
+
+class TestNdxDates:
+    """Date the index by New York, whatever the zone of the machine."""
+
+    @pytest.fixture(autouse=True)
+    def clock(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Set the clock two hours into the new year in UTC."""
+        monkeypatch.setattr("hyperdrive.DataSource.datetime", NewYearInUTC)
+
+    @pytest.mark.parametrize("updated", ["Dec 31, 2026 04:00 PM", "Dec 24, 2026"])
+    @responses.activate
+    def test_latest_constituents(self, market_data: Any, updated: str) -> None:
+        """Take a list that is a week old in New York, and none from Wikipedia."""
+        responses.add(
+            responses.GET,
+            TestLatestNdx.nasdaq_url,
+            json=nasdaq_ndx_payload(ndx_symbols(), updated=updated),
+            status=200,
+        )
+        latest = market_data.get_latest_ndx(retries=1)
+        assert set(latest[C.TIME]) == {"2026-12-31"}
+
+    def test_saved_changes(
+        self, market_data: Any, mock_file_ops: dict[str, MagicMock], tmp_path: Path
+    ) -> None:
+        """Date a change by the day it was seen in New York."""
+        market_data.finder.get_ndx_path = lambda: str(tmp_path / "ndx.csv")
+        mock_file_ops["reader"].load_csv.return_value = SAMPLE_NDX.copy()
+        live = pd.DataFrame({C.SYMBOL: ["AAPL", "MSFT", "AMZN", "NVDA"]})
+        with patch.object(market_data, "get_latest_ndx", return_value=live):
+            market_data.save_ndx()
+
+        (_, saved), _ = mock_file_ops["writer"].update_csv.call_args
+        assert saved.iloc[-1].tolist() == ["2026-12-31", "NVDA", "+"]
+
+    def test_constituents_of_today(self, indices: Any, market_data: Any) -> None:
+        """Leave out what is dated tomorrow in New York."""
+        rows = {
+            C.TIME: ["2026-12-31", "2027-01-01"],
+            C.SYMBOL: ["AAPL", "MSFT"],
+            C.DELTA: ["+", "+"],
+        }
+        market_data.reader.load_csv.return_value = pd.DataFrame(rows)
+        assert market_data.get_ndx()[C.SYMBOL].tolist() == ["AAPL"]
+
+        indices.get_latest_ndx.return_value = pd.DataFrame(rows)
+        assert indices.get_ndx()[C.SYMBOL].tolist() == ["AAPL"]
 
 
 class TestPolygon:
@@ -1892,7 +1955,7 @@ class TestMarketDataSaveWithExistingFiles:
         )
 
         assert market_data.save_ndx() == str(path)
-        today = datetime.now().strftime(C.DATE_FMT)
+        today = datetime.now(C.TZ).strftime(C.DATE_FMT)
         assert path.read_text() == (
             "Time,Symbol,Delta\n2024-01-01,AAPL,+\n2024-01-01,MSFT,+\n"
             f"{today},MSFT,-\n{today},NVDA,+\n"
