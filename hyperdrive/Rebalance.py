@@ -1,0 +1,275 @@
+"""Publish complete targets and reconcile Alpaca orders across workflow runs."""
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
+from decimal import ROUND_DOWN, Decimal
+from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
+from time import sleep
+from typing import Any
+
+from . import Constants as C
+from .Exchange import AlpacaEx, TradeAsset, TradeHolding
+from .Storage import Store
+
+
+@dataclass(frozen=True)
+class Target:
+    """A long-only target, where any unallocated weight stays in cash."""
+
+    id: str
+    time: datetime
+    weights: dict[str, Decimal]
+
+    @classmethod
+    def parse(cls, body: str | bytes) -> "Target":
+        """Reject malformed, ambiguous or leveraged allocations."""
+
+        def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            result: dict[str, Any] = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("Duplicate target key")
+                result[key] = value
+            return result
+
+        try:
+            data = json.loads(
+                body, object_pairs_hook=unique, parse_float=Decimal, parse_int=Decimal
+            )
+            target_id = data[C.TARGET_ID]
+            created = datetime.fromisoformat(data[C.TARGET_TIME])
+            weights = data[C.TARGET_WEIGHTS]
+            if (
+                not isinstance(target_id, str)
+                or not target_id.strip()
+                or created.utcoffset() != timedelta()
+            ):
+                raise ValueError("Invalid target identity or time")
+            if not isinstance(weights, dict) or any(
+                not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]*(?:/USD)?", symbol)
+                or not isinstance(weight, Decimal)
+                or not weight.is_finite()
+                or not 0 <= weight <= 1
+                for symbol, weight in weights.items()
+            ):
+                raise ValueError("Invalid target weights")
+            if sum(map(Fraction, weights.values())) > 1:
+                raise ValueError("Invalid target total")
+        except (KeyError, TypeError, ArithmeticError, ValueError):
+            raise ValueError("Target validation failed") from None
+        return cls(target_id, created, weights)
+
+    def fresh(self, now: datetime) -> bool:
+        """Require a current target before submitting any order."""
+        return timedelta() <= now - self.time <= timedelta(days=C.TARGET_MAX_AGE_DAYS)
+
+
+def _client_id(target: Target, symbol: str, side: str) -> str:
+    return (
+        "hd-" + sha256(json.dumps([target.id, symbol, side]).encode()).hexdigest()[:45]
+    )
+
+
+class Rebalance:
+    """Run the market phases with one serialized writer per account."""
+
+    def __init__(self, store: Store, exchange: AlpacaEx) -> None:
+        """Use the supplied bucket and broker for the whole run."""
+        self.store = store
+        self.exchange = exchange
+        self.finder = C.PathFinder()
+        self.active = self.finder.get_rebalance_path(exchange.paper)
+
+    def run(self, output: Path, decide: Callable[[Path], None]) -> None:
+        """Use the current session, with a bounded wait near open or close."""
+        now, is_open, _ = self.exchange.market_clock()
+        day = now.astimezone(C.TZ).date()
+        session = self.exchange.market_session(day)
+        if session is None:
+            return
+        opening, close = session
+        wait = timedelta(minutes=C.STRATEGY_WAIT_MINUTES)
+        if now < opening:
+            if opening - now > wait:
+                return
+            sleep((opening - now).total_seconds() + 1)
+            now, is_open, _ = self.exchange.market_clock()
+        if is_open and opening <= now < close:
+            self.trade(now)
+            now, is_open, _ = self.exchange.market_clock()
+
+        if now < close:
+            if close - now > wait:
+                return
+            sleep((close - now).total_seconds() + 1)
+            now, is_open, _ = self.exchange.market_clock()
+        if not is_open and now >= close and now.astimezone(C.TZ).date() == day:
+            done = self.finder.get_decision_path(day.isoformat())
+            if self.store.read_object(done, missing_ok=True) is None:
+                decide(output)
+                if output.is_symlink() or (output.exists() and not output.is_file()):
+                    raise ValueError("Decision output failed")
+                if output.is_file():
+                    body = output.read_bytes()
+                    target = Target.parse(body)
+                    if not target.fresh(self.exchange.market_clock()[0]):
+                        raise ValueError("Decision target expired")
+                    path = self.finder.get_target_path()
+                    previous = self.store.read_object(path, missing_ok=True)
+                    try:
+                        saved = Target.parse(previous) if previous is not None else None
+                    except ValueError:
+                        saved = None
+                    if saved is None or target.time > saved.time:
+                        self.store.write_object(path, body)
+                self.store.create_object(done, "{}")
+
+    def trade(self, now: datetime) -> None:
+        """Resume an unfinished allocation before accepting a newer target."""
+        raw = self.store.read_object(self.active, missing_ok=True)
+        state = json.loads(raw) if raw else None
+        try:
+            pending = Target.parse(state["target"]) if state else None
+            if state and pending and not self._receipt(pending):
+                if not pending.fresh(now):
+                    self.store.create_object(
+                        self.finder.get_rebalance_path(self.exchange.paper, pending.id),
+                        json.dumps(state | {"expired": True}),
+                    )
+                elif state.get("started"):
+                    self._apply(pending, state)
+                    return
+            body = self.store.read_object(
+                self.finder.get_target_path(), missing_ok=True
+            )
+            if body is None:
+                return
+            target = Target.parse(body)
+            if (
+                not target.fresh(now)
+                or (pending and target.time <= pending.time and target != pending)
+                or self._receipt(target)
+            ):
+                return
+            self._apply(target, {"target": body.decode(), "legs": None, "orders": {}})
+        except ValueError as error:
+            self.store.create_object(
+                self.finder.get_private_log_path(sha256(str(now).encode()).hexdigest()),
+                f"Trade validation failed: {error}\n",
+            )
+
+    def _receipt(self, target: Target) -> bytes | None:
+        path = self.finder.get_rebalance_path(self.exchange.paper, target.id)
+        return self.store.read_object(path, missing_ok=True)
+
+    def _holdings(self, target: Target) -> dict[str, TradeHolding]:
+        holdings = self.exchange.get_trade_holdings()
+        if holdings.keys() - target.weights.keys():
+            raise ValueError("Target omits an existing holding")
+        return holdings
+
+    def _may_order(self, target: Target) -> bool:
+        now, is_open, close = self.exchange.market_clock()
+        return (
+            is_open
+            and close - now > timedelta(seconds=2 * C.API_TIMEOUT)
+            and target.fresh(now)
+        )
+
+    def _apply(self, target: Target, state: dict[str, Any]) -> None:
+        holdings = self._holdings(target)
+        exchange = self.exchange
+        assets = {symbol: exchange.get_trade_asset(symbol) for symbol in target.weights}
+        balance = exchange.get_trade_balance()
+        if state["legs"] is None:
+            deltas = {
+                symbol: balance.equity * weight
+                - (holdings[symbol].value if symbol in holdings else 0)
+                for symbol, weight in target.weights.items()
+            }
+            state["legs"] = [
+                (symbol, side)
+                for side, direction in ((C.SELL, -1), (C.BUY, 1))
+                for symbol, delta in sorted(deltas.items())
+                if direction * delta >= C.ALPACA_MIN_ORDER
+            ]
+        ids = {_client_id(target, symbol, side) for symbol, side in state["legs"]}
+        if exchange.get_open_trade_ids() - ids:
+            raise ValueError("Account has unrelated open orders")
+        self.store.write_object(self.active, json.dumps(state))
+        for symbol, side in state["legs"]:
+            client_id = _client_id(target, symbol, side)
+            if client_id in state["orders"]:
+                continue
+            order = exchange.find_trade_order(client_id)
+            if order is None:
+                size = self._size(target, symbol, side, assets[symbol])
+                if size:
+                    if not self._may_order(target):
+                        return
+                    if not state.get("started"):
+                        state["started"] = True
+                        self.store.write_object(self.active, json.dumps(state))
+                        if not self._may_order(target):
+                            return
+                    order = exchange.submit_trade(symbol, side, client_id, **size)
+            state["orders"][client_id] = (
+                {"symbol": symbol, "side": side, **asdict(exchange.settle_trade(order))}
+                if order
+                else None
+            )
+            self.store.write_object(self.active, json.dumps(state, default=str))
+        self.store.create_object(
+            self.finder.get_rebalance_path(exchange.paper, target.id),
+            json.dumps(state, default=str),
+        )
+
+    def _size(
+        self, target: Target, symbol: str, side: str, asset: TradeAsset
+    ) -> dict[str, Decimal]:
+        exchange = self.exchange
+        balance = exchange.get_trade_balance()
+        holding = self._holdings(target).get(symbol)
+        value = holding.value if holding else Decimal(0)
+        desired = balance.equity * target.weights[symbol]
+        if side == C.SELL:
+            if not holding or value <= desired:
+                return {}
+            price = value / holding.quantity
+            units = (
+                min(holding.available, (value - desired) / price) / asset.quantity_step
+            )
+            qty = units.to_integral_value(rounding=ROUND_DOWN) * asset.quantity_step
+            if qty >= asset.minimum_quantity and qty * price >= C.ALPACA_MIN_ORDER:
+                return {"quantity": qty}
+            return {}
+
+        reserve = balance.equity * (1 - sum(target.weights.values()))
+        amount = min(desired - value, balance.cash - reserve).quantize(
+            Decimal("0.01"), ROUND_DOWN
+        )
+        if amount < C.ALPACA_MIN_ORDER:
+            return {}
+        if asset.fractional:
+            if (
+                asset.crypto
+                and amount
+                < asset.minimum_quantity * exchange.get_trade_ask(symbol, asset)
+            ):
+                return {}
+            return {"amount": amount}
+
+        ask = exchange.get_trade_ask(symbol, asset)
+        limit = ask.quantize(
+            Decimal("0.01") if ask >= 1 else Decimal("0.0001"), ROUND_DOWN
+        )
+        if limit:
+            qty = (amount / limit).to_integral_value(rounding=ROUND_DOWN)
+            if qty * limit >= C.ALPACA_MIN_ORDER:
+                return {"quantity": qty, "limit_price": limit}
+        return {}

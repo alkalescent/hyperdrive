@@ -378,3 +378,13 @@ class TestStore:
 
         assert not (tmp_path / "outside.csv").exists()
         assert not (work / "data" / "symbols.csv").exists()
+
+
+def test_private_objects(store: Store) -> None:
+    """Read fresh bytes, keep conditional records and replace complete targets."""
+    assert store.read_object("private\\fixture", missing_ok=True) is None
+    with pytest.raises(ClientError, match="NoSuchKey"):
+        store.read_object("private/fixture")
+    store.write_object("private\\fixture", b"old")
+    store.write_object("private/fixture", "new")
+    assert store.read_object("private/fixture") == b"new"

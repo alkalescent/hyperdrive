@@ -117,6 +117,21 @@ class Store:
         else:
             return True
 
+    def read_object(self, key: str, *, missing_ok: bool = False) -> bytes | None:
+        """Read an object directly, optionally allowing an absent key."""
+        try:
+            response = self.get_bucket().Object(key.replace("\\", "/")).get()
+        except ClientError as error:
+            if missing_ok and error.response["Error"]["Code"] == "NoSuchKey":
+                return None
+            raise
+        with response["Body"] as body:
+            return body.read()
+
+    def write_object(self, key: str, body: str | bytes) -> None:
+        """Replace an object atomically with its complete contents."""
+        self.get_bucket().put_object(Key=key.replace("\\", "/"), Body=body)
+
     def upload_dir(self, **kwargs: Any) -> None:
         """Upload all files in a directory to S3.
 

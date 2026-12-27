@@ -540,7 +540,8 @@ class TestOptimizeWorkflow:
         """Test both trading steps run only when the guard wrote open=true."""
         steps = load_steps()
         condition = "steps.clock.outputs.open == 'true'"
-        assert steps["Decrypt script"]["if"] == condition
+        encrypted = "env.PRIVATE != 'true'"
+        assert steps["Decrypt script"]["if"] == f"{condition} && {encrypted}"
         assert steps["Optimize portfolio"]["if"] == condition
         # The install and the guard itself always run.
         conditional = [name for name, step in steps.items() if "if" in step]

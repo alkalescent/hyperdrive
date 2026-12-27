@@ -43,6 +43,9 @@ jobs:
     runs-on: ubuntu-latest
     # GitHub's limit. The wait for midnight takes up to 330 of these.
     timeout-minutes: 360
+    env:
+      # docs/private-runtime.md
+      PRIVATE: ${{ contains(vars.PRIVATE_JOBS, 'predict_signal') }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,6 +57,7 @@ jobs:
         run: make ci
 
       - name: Decrypt script
+        if: env.PRIVATE != 'true'
         env:
           RH_PASSWORD: ${{ secrets.RH_PASSWORD }}
           SALT: ${{ secrets.SALT }}
@@ -98,7 +102,10 @@ jobs:
           EMIT_SECRET: ${{ (github.event_name != 'workflow_dispatch' || inputs.emit) && secrets.EMIT_SECRET || '' }}
           SALT: ${{ secrets.SALT }}
           RH_PASSWORD: ${{ secrets.RH_PASSWORD }}
-        run: uv run --frozen --no-dev python encrypted/predict_signal.py
+          PRIVATE_CODE: ${{ env.PRIVATE == 'true' && secrets.PRIVATE_CODE || '' }}
+          RENOVATE_APP_ID: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_ID || '' }}
+          RENOVATE_APP_PRIVATE_KEY: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_PRIVATE_KEY || '' }}
+        run: ${{ env.PRIVATE == 'true' && 'exec .venv/bin/python scripts/run_private.py predict_signal' || 'uv run --frozen --no-dev python encrypted/predict_signal.py' }}
 
       # Also after a failed prediction, whose alerts may be out by then. The script
       # orders only when they are.
@@ -115,6 +122,24 @@ jobs:
           KRAKEN_SECRET: ${{ secrets.KRAKEN_SECRET }}
           PREF_EXCHANGE: ${{ secrets.PREF_EXCHANGE }}
         run: uv run --frozen --no-dev python scripts/execute_order.py
+
+      # A private record that can neither delay nor fail the signal and the order.
+      # Runs that find the signal saved keep it too.
+      - name: Keep a private record
+        if: ${{ !cancelled() && contains(vars.PRIVATE_JOBS, 'forward') }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          ALPACA_PAPER: ${{ secrets.ALPACA_PAPER }}
+          ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+          PRIVATE_CODE: ${{ secrets.PRIVATE_CODE }}
+          RENOVATE_APP_ID: ${{ secrets.RENOVATE_APP_ID }}
+          RENOVATE_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+        run: exec .venv/bin/python scripts/run_private.py forward
 
       # Last, so that a failed check delays neither the signal nor the order.
       - name: Report a failed check

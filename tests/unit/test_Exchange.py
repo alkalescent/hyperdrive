@@ -9,6 +9,8 @@ import itertools
 import sys
 import urllib.parse
 from collections.abc import Generator
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from time import monotonic
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
@@ -18,7 +20,13 @@ import responses
 from binance.exceptions import BinanceAPIException
 
 from hyperdrive import Constants as C
-from hyperdrive.Exchange import UnfilledOrderError
+from hyperdrive.Exchange import (
+    TradeAsset,
+    TradeBalance,
+    TradeHolding,
+    TradeOrder,
+    UnfilledOrderError,
+)
 
 # ============================================================
 # Sample Response Data
@@ -1549,3 +1557,236 @@ class TestAlpacaMissingCredentials:
 
         with pytest.raises(Exception, match="missing Alpaca credentials"):
             AlpacaEx(token=None, secret=None, paper=False)
+
+
+@pytest.mark.parametrize(
+    ("symbol", "size", "kind", "tif"),
+    [
+        ("AAA", {"amount": Decimal("4.20")}, "market", "day"),
+        (
+            "AAA",
+            {"quantity": Decimal(2), "limit_price": Decimal("9.95")},
+            "limit",
+            "day",
+        ),
+        ("AAA/USD", {"quantity": Decimal("0.3")}, "market", "ioc"),
+    ],
+)
+def test_rebalance_order(
+    alpaca: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    symbol: str,
+    size: dict[str, Decimal],
+    kind: str,
+    tif: str,
+) -> None:
+    """Submit a single sizing instruction, without exposing an overnight order."""
+    response = {"id": "order", "status": "new", "client_order_id": "fake"}
+    request = MagicMock(return_value=response)
+    monkeypatch.setattr(alpaca, "make_request", request)
+    assert alpaca.submit_trade(symbol, C.BUY, "fake", **size).client_id == "fake"
+    keys = {"amount": "notional", "quantity": "qty", "limit_price": "limit_price"}
+    payload = {keys[key]: format(value, "f") for key, value in size.items()}
+    request.assert_called_once_with(
+        "POST",
+        "orders",
+        payload
+        | {
+            "symbol": symbol,
+            "side": "buy",
+            "client_order_id": "fake",
+            "type": kind,
+            "time_in_force": tif,
+        },
+    )
+
+
+@pytest.mark.parametrize("status", [200, 404, 503])
+def test_rebalance_lost_post(
+    alpaca: Any, mock_alpaca_api: responses.RequestsMock, status: int
+) -> None:
+    """Distinguish a lost reply, an absent order and a failed lookup."""
+    mock_alpaca_api.replace(
+        responses.POST, "https://paper-api.alpaca.markets/v2/orders", status=503
+    )
+    mock_alpaca_api.get(
+        "https://paper-api.alpaca.markets/v2/orders:by_client_order_id?client_order_id=fake",
+        status=status,
+        json={"id": "order", "status": "filled", "client_order_id": "fake"},
+    )
+    if status == 200:
+        assert alpaca.settle_trade(
+            alpaca.submit_trade("AAA", C.BUY, "fake", amount=Decimal(2))
+        ).ended
+    elif status == 404:
+        assert alpaca.find_trade_order("fake") is None
+    else:
+        with pytest.raises(RuntimeError):
+            alpaca.find_trade_order("fake")
+
+
+@pytest.mark.parametrize("tradable", [True, False, None])
+def test_rebalance_assets(
+    alpaca: Any, mock_alpaca_api: responses.RequestsMock, tradable: bool | None
+) -> None:
+    """Translate whole-share sizing and reject unknown or disabled symbols."""
+    mock_alpaca_api.get(
+        "https://paper-api.alpaca.markets/v2/assets/AAA",
+        status=404 if tradable is None else 200,
+        json={
+            "class": "us_equity",
+            "status": "active",
+            "fractionable": False,
+            "tradable": tradable,
+        },
+    )
+    if tradable:
+        assert alpaca.get_trade_asset("AAA").quantity_step == 1
+    else:
+        with pytest.raises(ValueError):
+            alpaca.get_trade_asset("AAA")
+
+
+@pytest.mark.parametrize("holiday", [True, False])
+def test_rebalance_calendar(
+    alpaca: Any, monkeypatch: pytest.MonkeyPatch, holiday: bool
+) -> None:
+    """Decode the broker's early close and empty holiday session."""
+    calendar = [] if holiday else [{"open": "09:30", "close": "13:00"}]
+    monkeypatch.setattr(alpaca, "make_request", lambda *_: calendar)
+    session = alpaca.market_session(date(2026, 11, 27))
+    if holiday:
+        assert session is None
+    else:
+        opened, close = session
+        assert (opened.hour, opened.minute, close.hour) == (9, 30, 13)
+
+
+@pytest.mark.parametrize("ends", [False, True])
+def test_rebalance_settle(
+    alpaca: Any, monkeypatch: pytest.MonkeyPatch, ends: bool
+) -> None:
+    """Confirm terminal cancellation before using any sale proceeds."""
+    reports = iter(
+        [
+            [],
+            [{"id": "order", "client_order_id": "fake", "status": "canceled"}]
+            if ends
+            else [],
+        ]
+    )
+    canceled = []
+    monkeypatch.setattr(alpaca, "await_orders", lambda *_: next(reports))
+    monkeypatch.setattr(alpaca, "cancel_order", canceled.append)
+    previous = TradeOrder("order", "fake", "new", Decimal(0), None)
+    if ends:
+        assert alpaca.settle_trade(previous).status == "canceled"
+    else:
+        with pytest.raises(TimeoutError):
+            alpaca.settle_trade(previous)
+    assert canceled == ["order"]
+
+
+def test_rebalance_balance(alpaca: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spend cash alone, and refuse an account that cannot trade from it."""
+    account = {
+        "equity": "1000.5",
+        "cash": "200.25",
+        "buying_power": "2201",
+        "trading_blocked": False,
+        "account_blocked": False,
+    }
+    monkeypatch.setattr(alpaca, "get_account", lambda: account)
+    balance = TradeBalance(Decimal("1000.5"), Decimal("200.25"))
+    assert alpaca.get_trade_balance() == balance
+    account["buying_power"] = "150"
+    assert alpaca.get_trade_balance().cash == 150
+    for wrong in ({"cash": "-1"}, {"equity": "0"}, {"trading_blocked": True}):
+        monkeypatch.setattr(alpaca, "get_account", lambda wrong=wrong: account | wrong)
+        with pytest.raises(ValueError, match="cannot rebalance"):
+            alpaca.get_trade_balance()
+
+
+def test_rebalance_holdings(alpaca: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Name a coin as its orders do, and refuse a short position."""
+    stock = {
+        "symbol": "AAA",
+        "asset_class": "us_equity",
+        "side": "long",
+        "qty": "1.5",
+        "qty_available": "1",
+        "market_value": "30",
+    }
+    coin = stock | {"symbol": "BTCUSD", "asset_class": "crypto"}
+    monkeypatch.setattr(alpaca, "get_positions", lambda: [stock, coin])
+    holding = TradeHolding(Decimal("1.5"), Decimal(1), Decimal(30))
+    assert alpaca.get_trade_holdings() == {"AAA": holding, "BTC/USD": holding}
+    short = stock | {"side": "short", "qty": "-1.5"}
+    monkeypatch.setattr(alpaca, "get_positions", lambda: [short])
+    with pytest.raises(ValueError, match="Unsupported position"):
+        alpaca.get_trade_holdings()
+
+
+def test_rebalance_coin(alpaca: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take a coin's order steps from the broker, and trade it in dollars alone."""
+    asset = {
+        "class": "crypto",
+        "status": "active",
+        "tradable": True,
+        "fractionable": True,
+        "min_order_size": "0.00002",
+        "min_trade_increment": "0.000000001",
+    }
+    request = MagicMock(return_value=asset)
+    monkeypatch.setattr(alpaca, "make_request", request)
+    steps = TradeAsset(True, True, Decimal("0.000000001"), Decimal("0.00002"))
+    assert alpaca.get_trade_asset("BTC/USD") == steps
+    request.assert_called_once_with("GET", "assets/BTC%2FUSD")
+    with pytest.raises(ValueError, match="cannot be traded in USD"):
+        alpaca.get_trade_asset("ETH/BTC")
+
+
+@pytest.mark.parametrize(
+    ("symbol", "coin", "route"),
+    [
+        ("AAA", False, "v2/stocks/quotes/latest"),
+        ("BTC/USD", True, "v1beta3/crypto/us/latest/quotes"),
+    ],
+)
+@pytest.mark.parametrize("ask", [30.25, 0])
+def test_rebalance_ask(
+    alpaca: Any,
+    mock_alpaca_api: responses.RequestsMock,
+    symbol: str,
+    coin: bool,
+    route: str,
+    ask: float,
+) -> None:
+    """Read the ask of either market, and refuse the zero of a closed one."""
+    mock_alpaca_api.get(
+        f"https://data.alpaca.markets/{route}",
+        json={"quotes": {symbol: {"ap": ask, "bp": 30.2}}},
+        match=[responses.matchers.query_param_matcher({"symbols": symbol})],
+    )
+    asset = TradeAsset(True, coin)
+    if ask:
+        assert alpaca.get_trade_ask(symbol, asset) == Decimal("30.25")
+    else:
+        with pytest.raises(ValueError, match="Invalid ask"):
+            alpaca.get_trade_ask(symbol, asset)
+
+
+def test_rebalance_clock(alpaca: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read the broker's nanoseconds and Eastern offset."""
+    clock = {
+        "timestamp": "2026-12-31T15:00:00.123456789-05:00",
+        "is_open": True,
+        "next_open": "2027-01-04T09:30:00-05:00",
+        "next_close": "2026-12-31T16:00:00-05:00",
+    }
+    monkeypatch.setattr(alpaca, "get_clock", lambda: clock)
+    assert alpaca.market_clock() == (
+        datetime(2026, 12, 31, 20, 0, 0, 123456, tzinfo=UTC),
+        True,
+        datetime(2026, 12, 31, 21, tzinfo=UTC),
+    )

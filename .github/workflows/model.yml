@@ -20,6 +20,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      # docs/private-runtime.md
+      PRIVATE: ${{ contains(vars.PRIVATE_JOBS, 'create_model') }}
     strategy:
       matrix:
         order: [2]
@@ -37,6 +40,7 @@ jobs:
         run: make ci
 
       - name: Decrypt script
+        if: env.PRIVATE != 'true'
         env:
           RH_PASSWORD: ${{ secrets.RH_PASSWORD }}
           SALT: ${{ secrets.SALT }}
@@ -55,7 +59,10 @@ jobs:
           # Ray 2.54+ leaves .git out of the working directory it ships to its
           # workers, and each worker's `uv run` needs .git for the hatch-vcs version.
           RAY_OVERRIDE_RUNTIME_ENV_DEFAULT_EXCLUDES: ""
-        run: uv run --frozen --no-dev python encrypted/create_model.py
+          PRIVATE_CODE: ${{ env.PRIVATE == 'true' && secrets.PRIVATE_CODE || '' }}
+          RENOVATE_APP_ID: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_ID || '' }}
+          RENOVATE_APP_PRIVATE_KEY: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_PRIVATE_KEY || '' }}
+        run: ${{ env.PRIVATE == 'true' && 'exec .venv/bin/python scripts/run_private.py create_model' || 'uv run --frozen --no-dev python encrypted/create_model.py' }}
 
       # Add step to create visualization after automating model creation
       # Should be able to copy step from visualize.yml
