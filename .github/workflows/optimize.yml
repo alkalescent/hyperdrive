@@ -21,6 +21,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      # docs/private-runtime.md
+      PRIVATE: ${{ contains(vars.PRIVATE_JOBS, 'optimize_portfolio') }}
     steps:
       - name: Checkout repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,7 +42,7 @@ jobs:
         run: uv run --frozen --no-dev python util/market_open.py
 
       - name: Decrypt script
-        if: steps.clock.outputs.open == 'true'
+        if: steps.clock.outputs.open == 'true' && env.PRIVATE != 'true'
         env:
           RH_PASSWORD: ${{ secrets.RH_PASSWORD }}
           SALT: ${{ secrets.SALT }}
@@ -54,4 +57,7 @@ jobs:
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
           ALPACA: ${{ secrets.ALPACA }}
           ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
-        run: uv run --frozen --no-dev python encrypted/optimize_portfolio.py
+          PRIVATE_CODE: ${{ env.PRIVATE == 'true' && secrets.PRIVATE_CODE || '' }}
+          RENOVATE_APP_ID: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_ID || '' }}
+          RENOVATE_APP_PRIVATE_KEY: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_PRIVATE_KEY || '' }}
+        run: ${{ env.PRIVATE == 'true' && 'exec .venv/bin/python scripts/run_private.py optimize_portfolio' || 'uv run --frozen --no-dev python encrypted/optimize_portfolio.py' }}

@@ -1,0 +1,57 @@
+name: Rebalance
+
+on:
+  schedule:
+    # Every two hours from 6:19am to 6:19pm EST (7:19am to 7:19pm EDT).
+    - cron: "19 11 * * 1-5"
+    - cron: "19 13 * * 1-5"
+    - cron: "19 15 * * 1-5"
+    - cron: "19 17 * * 1-5"
+    - cron: "19 19 * * 1-5"
+    - cron: "19 21 * * 1-5"
+    - cron: "19 23 * * 1-5"
+    # 8:19pm EST / 9:19pm EDT on the same Eastern weekday.
+    - cron: "19 1 * * 2-6"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rebalance
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  build:
+    # docs/private-runtime.md
+    if: contains(vars.PRIVATE_JOBS, 'rebalance')
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup
+
+      - name: Install dependencies
+        run: make ci
+
+      - name: Rebalance
+        env:
+          PRIVATE_CODE: ${{ secrets.PRIVATE_CODE }}
+          RENOVATE_APP_ID: ${{ secrets.RENOVATE_APP_ID }}
+          RENOVATE_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          ALPACA_PAPER: ${{ secrets.ALPACA_PAPER }}
+          ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+          REBALANCE_LIVE: ${{ vars.REBALANCE_LIVE }}
+          REBALANCE_ALPACA: ${{ vars.REBALANCE_LIVE == 'true' && secrets.REBALANCE_ALPACA || '' }}
+          REBALANCE_ALPACA_SECRET: ${{ vars.REBALANCE_LIVE == 'true' && secrets.REBALANCE_ALPACA_SECRET || '' }}
+        run: exec .venv/bin/python scripts/run_private.py rebalance

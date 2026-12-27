@@ -1,0 +1,67 @@
+# Private runtime
+
+Some jobs can run code from a private repository in place of the files in
+`encrypted/`. Two settings turn this on:
+
+- `PRIVATE_CODE`, a secret: the repository as `owner/name`. The Renovate App
+  whose ID and key are already in the secrets must be installed on it.
+- `PRIVATE_JOBS`, a variable: the jobs that use it, separated by spaces. A job
+  that is not named keeps its encrypted script, or does nothing if it has none.
+
+| Name                 | Workflow        | Without it               |
+| -------------------- | --------------- | ------------------------ |
+| `forward`            | `predict.yml`   | nothing                  |
+| `rebalance`          | `rebalance.yml` | nothing                  |
+| `create_model`       | `model.yml`     | the encrypted script     |
+| `optimize_portfolio` | `optimize.yml`  | the encrypted script     |
+| `predict_signal`     | `predict.yml`   | the encrypted script     |
+
+## Each run
+
+`scripts/run_private.py NAME` clones the latest commit of the default branch
+into a temporary folder and starts `runtime/NAME.py` with the repository's root
+as working folder and import path. Whatever is merged there runs next, so test
+it first. The clone uses a token that reads this one repository. It is revoked
+before the script starts.
+
+The script gets the settings of its workflow step, except the App's key, the
+live account's keys and the files that pass values to later steps (`WITHHELD` in
+`hyperdrive/PrivateRun.py`). The steps around it stay as they are: the wait
+for midnight, the check for a saved signal and the order in `predict.yml`, and
+the market clock in `optimize.yml`.
+
+The workflow's log is public, so it shows only that a step started, finished or
+failed. The commit and all output of the script are saved in the bucket under
+`private/logs/`. The files a script saves belong in the bucket's `private/`
+folder too.
+
+## Rebalance
+
+After the market's close, `rebalance` runs `runtime/decide.py` once per session.
+The script may write a target to the path in `TARGET_FILE`:
+
+```json
+{
+  "id": "2026-01-02",
+  "time": "2026-01-02T21:05:00+00:00",
+  "weights": { "AAA": 0.6, "BBB": 0.3, "CCC": 0 }
+}
+```
+
+A new `id` is a new allocation, `time` is in UTC, and the weights add up to at
+most 1. What they leave stays in cash. Every asset the account holds must be
+named, at 0 if it is to be sold. A target is used while it is at most five days
+old, and only once.
+
+A run while the market is open brings the account to the latest target. It sells
+first, buys with the cash that is there, and records each order in the bucket.
+If a run stops halfway, the next one finds its orders at the broker by their IDs
+and finishes that target before it takes a newer one. Nothing else may trade in
+the account.
+
+The runs start several times a day, because GitHub starts them late. One that
+begins up to 90 minutes before the opening or the closing bell waits for it.
+
+It trades Alpaca's paper account (`ALPACA_PAPER`, `ALPACA_PAPER_SECRET`). A live
+account needs the variable `REBALANCE_LIVE` set to `true` and keys of its own
+(`REBALANCE_ALPACA`, `REBALANCE_ALPACA_SECRET`).

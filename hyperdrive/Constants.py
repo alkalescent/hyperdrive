@@ -1,6 +1,7 @@
 """Constants, configuration values, and path utilities for hyperdrive."""
 
 import os
+from hashlib import sha256
 from pathlib import Path
 
 from dotenv import find_dotenv, load_dotenv
@@ -122,6 +123,14 @@ SIG = "Sig"
 BUY = "BUY"
 SELL = "SELL"
 
+# Private target and execution records
+TARGET_ID = "id"
+TARGET_TIME = "time"
+TARGET_WEIGHTS = "weights"
+TARGET_MAX_AGE_DAYS = 5
+ALPACA_MIN_ORDER = 1
+STRATEGY_WAIT_MINUTES = 90
+
 # API
 BAL = "Bal"
 ABS_TOL = abs_tol
@@ -195,6 +204,7 @@ SECONDS_PER_SLOT = 12
 GWEI_PER_ETH = 10**9
 WEI_PER_ETH = 10**18
 API_TIMEOUT = 30
+PRIVATE_FETCH_WAITS = (30, 90, 0)  # seconds after each failed try
 ETHERSCAN_PAGE_SIZE = 1000
 ETHERSCAN_FREE_DELAY = 0.25  # free tier allows 5 calls/sec
 RELAY_PAGE_SIZE = 200
@@ -251,6 +261,37 @@ class PathFinder:
             path: File path whose parent directories should be created.
         """
         Path(path).parent.mkdir(parents=True, exist_ok=True)
+
+    def get_private_root(self, root: Path) -> Path:
+        """Locate the private code within the per-run temporary directory."""
+        return root / "private"
+
+    def get_private_script(self, private: Path, job: str) -> Path:
+        """Locate a job's script within the private code."""
+        return private / "runtime" / f"{job}.py"
+
+    def get_private_log_path(self, run_id: str) -> str:
+        """Locate a private execution log in the bucket."""
+        return os.path.join("private", "logs", f"{run_id}.log")
+
+    def get_target_file(self, root: Path) -> Path:
+        """Locate the optional decision output before publishing."""
+        return root / "target.json"
+
+    def get_target_path(self) -> str:
+        """Locate the latest complete target in the bucket."""
+        return os.path.join("private", "target.json")
+
+    def get_decision_path(self, session: str) -> str:
+        """Locate the completion marker for a market session's decision."""
+        return os.path.join("private", "decisions", f"{session}.json")
+
+    def get_rebalance_path(self, paper: bool, target_id: str | None = None) -> str:
+        """Locate the active journal or one target's immutable receipt."""
+        record = sha256(target_id.encode()).hexdigest() if target_id else "active"
+        return os.path.join(
+            "private", "trades", "paper" if paper else "live", f"{record}.json"
+        )
 
     def get_symbols_path(self) -> str:
         """Get the path for the symbols reference CSV.

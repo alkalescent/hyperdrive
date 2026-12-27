@@ -1,6 +1,7 @@
 """Tests for the Constants module."""
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -144,3 +145,28 @@ class TestEnvHelpers:
         """Test get_env_int with missing variable returns default."""
         assert get_env_int("NONEXISTENT_VAR_12345") is None
         assert get_env_int("NONEXISTENT_VAR_12345", 99) == 99
+
+
+def test_private_paths(tmp_path: Path) -> None:
+    """Match the private code, script and log paths."""
+    assert finder.get_private_root(tmp_path) == tmp_path / "private"
+    assert finder.get_private_script(tmp_path, "job") == tmp_path / "runtime" / "job.py"
+    assert finder.get_private_log_path("run") == os.path.join(
+        "private", "logs", "run.log"
+    )
+
+
+def test_rebalance_paths(tmp_path: Path) -> None:
+    """Match target, session and account-specific journal paths."""
+    assert finder.get_target_file(tmp_path) == tmp_path / "target.json"
+    assert finder.get_target_path() == os.path.join("private", "target.json")
+    assert finder.get_decision_path("date") == os.path.join(
+        "private", "decisions", "date.json"
+    )
+    assert finder.get_rebalance_path(True) == os.path.join(
+        "private", "trades", "paper", "active.json"
+    )
+    digest = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+    assert finder.get_rebalance_path(False, "a") == os.path.join(
+        "private", "trades", "live", f"{digest}.json"
+    )

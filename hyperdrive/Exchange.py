@@ -7,6 +7,9 @@ import os
 import time
 import urllib.parse
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import date, datetime
+from datetime import time as clock_time
 from decimal import ROUND_DOWN, Decimal
 from time import monotonic, sleep
 from typing import Any
@@ -87,6 +90,58 @@ class CEX:
         """
         if float(size) <= 0 or float(size) < float(minimum):
             raise ValueError(f"The balance is too small for an order on {pair}")
+
+
+@dataclass(frozen=True)
+class TradeAsset:
+    """Order sizing constraints for a USD-traded asset."""
+
+    fractional: bool
+    crypto: bool
+    quantity_step: Decimal = Decimal("0.000000001")
+    minimum_quantity: Decimal = Decimal(0)
+
+
+@dataclass(frozen=True)
+class TradeBalance:
+    """Equity and cash available without using margin."""
+
+    equity: Decimal
+    cash: Decimal
+
+
+@dataclass(frozen=True)
+class TradeHolding:
+    """The quantity, available quantity, and value of a position."""
+
+    quantity: Decimal
+    available: Decimal
+    value: Decimal
+
+
+@dataclass(frozen=True)
+class TradeOrder:
+    """The broker's current report on one order."""
+
+    id: str
+    client_id: str
+    status: str
+    filled_quantity: Decimal
+    filled_price: Decimal | None
+
+    @property
+    def ended(self) -> bool:
+        """Return whether the order can no longer fill."""
+        return self.status == "filled" or self.status in C.DEAD_ORDER_STATES
+
+
+class AlpacaRequestError(RuntimeError):
+    """An Alpaca API error with its HTTP status."""
+
+    def __init__(self, status: int, message: str) -> None:
+        """Keep the HTTP status for lookup requests."""
+        super().__init__(message)
+        self.status = status
 
 
 class AlpacaEx(CEX):
@@ -304,7 +359,7 @@ class AlpacaEx(CEX):
             # A cancelled order answers 204 with no body, so decoding is guarded.
             return response.json() if response.content else None
         else:
-            raise RuntimeError(response.text)
+            raise AlpacaRequestError(response.status_code, response.text)
 
     def get_positions(self) -> Any:
         """Get all open positions.
@@ -395,6 +450,201 @@ class AlpacaEx(CEX):
             "time_in_force": ("gtc" if symbol in C.ALPC_CRYPTO_SYMBOLS else "day"),
         }
         return self.make_request("POST", "orders", payload)
+
+    def get_trade_asset(self, symbol: str) -> TradeAsset:
+        """Return constraints for a tradable USD asset."""
+        try:
+            asset = self.make_request(
+                "GET", f"assets/{urllib.parse.quote(symbol, safe='')}"
+            )
+        except AlpacaRequestError as error:
+            if error.status == 404:
+                raise ValueError("Unknown asset") from None
+            raise
+        kind = asset["class"]
+        if (
+            asset["status"] != "active"
+            or asset["tradable"] is not True
+            or kind not in {"us_equity", "crypto"}
+            or (kind == "crypto" and not symbol.endswith("/USD"))
+        ):
+            raise ValueError("Asset cannot be traded in USD")
+        fractional = asset["fractionable"] is True
+        step = Decimal("0.000000001") if fractional else Decimal(1)
+        minimum = Decimal(0)
+        if kind == "crypto":
+            step = Decimal(str(asset["min_trade_increment"]))
+            minimum = Decimal(str(asset["min_order_size"]))
+        if not step.is_finite() or step <= 0 or not minimum.is_finite() or minimum < 0:
+            raise ValueError("Invalid quantity constraints")
+        return TradeAsset(fractional, kind == "crypto", step, minimum)
+
+    def get_trade_balance(self) -> TradeBalance:
+        """Return equity and cap spendable cash at the broker's buying power."""
+        account = self.get_account()
+        equity = Decimal(account["equity"])
+        cash = Decimal(account["cash"])
+        buying_power = Decimal(account["buying_power"])
+        if (
+            account["trading_blocked"]
+            or account["account_blocked"]
+            or not all(x.is_finite() for x in (equity, cash, buying_power))
+            or equity <= 0
+            or cash < 0
+        ):
+            raise ValueError("Account cannot rebalance from its available cash")
+        return TradeBalance(equity, max(Decimal(0), min(cash, buying_power)))
+
+    def get_trade_holdings(self) -> dict[str, TradeHolding]:
+        """Return available long positions with canonical asset symbols."""
+        holdings = {}
+        for item in self.get_positions():
+            symbol = item["symbol"]
+            if item["asset_class"] == "crypto" and "/" not in symbol:
+                symbol = f"{symbol[:-3]}/{symbol[-3:]}"
+            quantity = Decimal(item["qty"])
+            available = Decimal(item["qty_available"])
+            value = Decimal(item["market_value"])
+            if (
+                item["side"] != "long"
+                or symbol in holdings
+                or not all(
+                    number.is_finite() for number in (quantity, available, value)
+                )
+                or quantity <= 0
+                or not 0 <= available <= quantity
+                or value < 0
+            ):
+                raise ValueError("Unsupported position")
+            holdings[symbol] = TradeHolding(quantity, available, value)
+        return holdings
+
+    def get_trade_ask(self, symbol: str, asset: TradeAsset) -> Decimal:
+        """Read the latest ask for a price-capped buy."""
+        headers = {
+            "APCA-API-KEY-ID": self.token,
+            "APCA-API-SECRET-KEY": self.secret,
+        }
+        route = (
+            "v1beta3/crypto/us/latest/quotes"
+            if asset.crypto
+            else "v2/stocks/quotes/latest"
+        )
+        response = requests.get(
+            f"https://data.alpaca.markets/{route}",
+            headers=headers,
+            params={"symbols": symbol},
+            timeout=C.API_TIMEOUT,
+        )
+        response.raise_for_status()
+        ask = Decimal(str(response.json()["quotes"][symbol]["ap"]))
+        if not ask.is_finite() or ask <= 0:
+            raise ValueError("Invalid ask")
+        return ask
+
+    def market_clock(self) -> tuple[datetime, bool, datetime]:
+        """Return the broker's time, open flag and upcoming close."""
+        clock = self.get_clock()
+        return (
+            datetime.fromisoformat(clock["timestamp"]),
+            clock["is_open"] is True,
+            datetime.fromisoformat(clock["next_close"]),
+        )
+
+    def market_session(self, day: date) -> tuple[datetime, datetime] | None:
+        """Return the regular session in Eastern time, including early closes."""
+        sessions = self.make_request("GET", f"calendar?start={day}&end={day}")
+        if not sessions:
+            return None
+        opening, close = (
+            clock_time.fromisoformat(sessions[0][bell]) for bell in ("open", "close")
+        )
+        return C.TZ.localize(datetime.combine(day, opening)), C.TZ.localize(
+            datetime.combine(day, close)
+        )
+
+    @staticmethod
+    def _trade_order(raw: dict[str, Any]) -> TradeOrder:
+        price = raw.get("filled_avg_price")
+        return TradeOrder(
+            raw["id"],
+            raw["client_order_id"],
+            raw["status"],
+            Decimal(raw.get("filled_qty") or 0),
+            Decimal(price) if price else None,
+        )
+
+    def find_trade_order(self, client_id: str) -> TradeOrder | None:
+        """Look up an order by client ID, allowing only a 404 as missing."""
+        query = urllib.parse.urlencode({"client_order_id": client_id})
+        try:
+            raw = self.make_request("GET", f"orders:by_client_order_id?{query}")
+        except AlpacaRequestError as error:
+            if error.status == 404:
+                return None
+            raise
+        return self._trade_order(raw)
+
+    def get_open_trade_ids(self) -> set[str]:
+        """Return client IDs of orders still open on the account."""
+        orders = self.make_request("GET", "orders?status=open&limit=500")
+        if len(orders) == 500:
+            raise ValueError("Account open order limit reached")
+        return {order["client_order_id"] for order in orders}
+
+    def submit_trade(
+        self,
+        symbol: str,
+        side: str,
+        client_id: str,
+        *,
+        amount: Decimal | None = None,
+        quantity: Decimal | None = None,
+        limit_price: Decimal | None = None,
+    ) -> TradeOrder:
+        """Submit or recover an order for this client ID."""
+        if (amount is None) == (quantity is None):
+            raise ValueError("Supply exactly one order size")
+        payload = {
+            "symbol": symbol,
+            "side": side.lower(),
+            "client_order_id": client_id,
+            "time_in_force": "ioc" if "/" in symbol else "day",
+            "type": "limit" if limit_price is not None else "market",
+        }
+        if quantity is not None:
+            payload["qty"] = format(quantity, "f")
+        if amount is not None:
+            payload["notional"] = format(amount, "f")
+        if limit_price is not None:
+            payload["limit_price"] = format(limit_price, "f")
+        try:
+            raw = self.make_request("POST", "orders", payload)
+        except (RuntimeError, requests.RequestException):
+            existing = self.find_trade_order(client_id)
+            if existing:
+                return existing
+            raise
+        return self._trade_order(raw)
+
+    def settle_trade(self, order: TradeOrder) -> TradeOrder:
+        """Wait for a terminal report, cancelling any remainder at the deadline."""
+        if order.ended:
+            return order
+        pending: dict[str, dict[str, Any]] = {order.id: {}}
+        timeout = C.ORDER_FILL_TEST_TIMEOUT if self.paper else C.ORDER_FILL_TIMEOUT
+        ended = self.await_orders(pending, timeout)
+        if ended:
+            return self._trade_order(ended[0])
+        try:
+            self.cancel_order(order.id)
+        except (RuntimeError, requests.RequestException):
+            # The order may have filled while the cancellation was in flight.
+            pass
+        ended = self.await_orders(pending, C.ORDER_CANCEL_TIMEOUT)
+        if not ended:
+            raise TimeoutError("Order settlement failed")
+        return self._trade_order(ended[0])
 
 
 class Kraken(CEX):

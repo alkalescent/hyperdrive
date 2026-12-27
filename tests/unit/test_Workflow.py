@@ -81,7 +81,7 @@ def test_a_prediction_that_waits_ends_in_time() -> None:
 def test_a_saved_signal_ends_a_planned_run() -> None:
     """Look once the wait is over, and then neither predict, alert, nor order."""
     steps = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
-    *_, sleep, check, predict, order, _ = steps
+    *_, sleep, check, predict, order, _, _ = steps
     assert "scripts/sleep.py" in sleep["run"]
     assert "scripts/check_signal.py" in check["run"]
     assert "encrypted/predict_signal.py" in predict["run"]
@@ -105,10 +105,62 @@ def test_a_saved_signal_ends_a_planned_run() -> None:
 
 def test_a_failed_check_fails_the_run_after_the_order() -> None:
     """An error leaves no answer, so the run predicts and orders without one."""
-    *_, check, _, _, report = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
+    *_, check, _, _, _, report = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
     assert check["continue-on-error"] is True
     assert report["if"] == f"steps.{check['id']}.outcome == 'failure'"
     assert report["run"].splitlines()[-1] == "exit 1"
+
+
+SWITCHED = {
+    "model": "create_model",
+    "optimize": "optimize_portfolio",
+    "predict": "predict_signal",
+}
+APP = {"RENOVATE_APP_ID", "RENOVATE_APP_PRIVATE_KEY"}
+
+
+@pytest.mark.parametrize(("workflow", "script"), SWITCHED.items())
+def test_a_job_has_its_own_switch(workflow: str, script: str) -> None:
+    """One job runs the private code, and the others keep the encrypted scripts."""
+    job = WORKFLOWS[workflow]["jobs"]["build"]
+    switch = f"contains(vars.PRIVATE_JOBS, '{script}')"
+    assert job["env"] == {"PRIVATE": f"${{{{ {switch} }}}}"}
+    (decrypt,) = [step for step in job["steps"] if step.get("name") == "Decrypt script"]
+    assert decrypt["if"].endswith("env.PRIVATE != 'true'")
+    (run,) = [step for step in job["steps"] if f"{script}'" in step.get("run", "")]
+    private = f"exec .venv/bin/python scripts/run_private.py {script}"
+    plain = f"uv run --frozen --no-dev python encrypted/{script}.py"
+    on = "env.PRIVATE == 'true' &&"
+    assert run["run"] == f"${{{{ {on} '{private}' || '{plain}' }}}}"
+    # The encrypted script never sees the key that reads other repositories.
+    for name in {"PRIVATE_CODE", *APP}:
+        assert run["env"][name] == f"${{{{ {on} secrets.{name} || '' }}}}"
+
+
+def test_no_switch_turns_on_another() -> None:
+    """The variable is searched for each name, so none may be part of another."""
+    text = "".join(str(workflow) for workflow in WORKFLOWS.values())
+    names = set(re.findall(r"contains\(vars\.PRIVATE_JOBS, '(\w+)'\)", text))
+    assert names == {*SWITCHED.values(), "forward", "rebalance"}
+    assert not [(a, b) for a in names for b in names if a != b and a in b]
+
+
+def test_the_private_record_cannot_hold_up_the_signal() -> None:
+    """It comes after the order, and neither its error nor its time ends the run."""
+    *_, order, record, _ = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
+    assert "scripts/execute_order.py" in order["run"]
+    assert "scripts/run_private.py forward" in record["run"]
+    assert record["continue-on-error"] is True
+    # Inside the half hour that the wait for midnight leaves
+    assert record["timeout-minutes"] <= 15
+    # It gets the paper account alone.
+    assert {name for name in record["env"] if "AWS" not in name} == {
+        "S3_BUCKET",
+        "ALPACA_PAPER",
+        "ALPACA_PAPER_SECRET",
+        "PRIVATE_CODE",
+        *APP,
+    }
 
 
 @pytest.mark.parametrize("name", SCHEDULED)
