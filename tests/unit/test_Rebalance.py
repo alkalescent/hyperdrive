@@ -1,5 +1,6 @@
 import json
 import sys
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -156,21 +157,53 @@ def target(
         target('{"AAA":0,"AAA":0.9}'),
         target('{"AAA":0,"BAD":0.8}'),
         target('{"BBB":0.8}'),
-        target(at=NOW - timedelta(days=5, seconds=1)),
-        target(at=NOW + timedelta(seconds=1)),
         target(at=NOW.replace(tzinfo=None)),
         target(at=NOW.astimezone(C.TZ)),
         target()[:-2],
     ],
 )
 def test_refuse_before_order(body: bytes) -> None:
-    """Check schema, total, age, and every asset and holding before any sale."""
+    """Check schema, total, and every asset and holding before any sale."""
     store, broker = Bucket(), Broker()
     store.write_object(FINDER.get_target_path(), body)
-    Rebalance(store, broker).trade(NOW)
+    with pytest.raises(ValueError):
+        Rebalance(store, broker).trade(NOW)
     assert not broker.sent and not store.read_object(
         FINDER.get_rebalance_path(True), missing_ok=True
     )
+
+
+@pytest.mark.parametrize("age", [timedelta(days=5, seconds=1), timedelta(seconds=-1)])
+def test_leave_an_untimely_target_alone(age: timedelta) -> None:
+    """A target that was never traded in time does not fail each run that follows."""
+    store, broker = Bucket(), Broker()
+    store.write_object(FINDER.get_target_path(), target(at=NOW - age))
+    Rebalance(store, broker).trade(NOW)
+    assert not broker.sent
+
+
+@pytest.mark.parametrize(
+    "path", [FINDER.get_target_path(), FINDER.get_rebalance_path(True)]
+)
+def test_decide_after_a_failed_trade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A bad target or state fails the run, after the evening's decision is saved."""
+    store, broker = Bucket(), Broker()
+    store.write_object(path, target()[:-2])
+    broker.now = broker.session[1] - timedelta(minutes=2)
+
+    def wait(seconds: float) -> None:
+        broker.now += timedelta(seconds=seconds)
+
+    def decide(output: Path) -> None:
+        output.write_bytes(target(at=broker.now))
+
+    monkeypatch.setattr(module, "sleep", wait)
+    with pytest.raises(ValueError):
+        Rebalance(store, broker).run(FINDER.get_target_file(tmp_path), decide)
+    saved = store.read_object(FINDER.get_target_path())
+    assert saved == target(at=broker.now) and not broker.sent
 
 
 @pytest.mark.parametrize("partial", [False, True])
@@ -240,7 +273,9 @@ def test_order_boundary(condition: str) -> None:
         )
     if condition == "expired":
         broker.now += timedelta(seconds=1)
-    Rebalance(store, broker).trade(NOW)
+    unrelated = pytest.raises(ValueError, match="unrelated open orders")
+    with unrelated if condition == "unrelated" else nullcontext():
+        Rebalance(store, broker).trade(NOW)
     if condition == "gap":
         assert broker.sent == [("BBB", C.BUY, {"quantity": D(3), "limit_price": D(30)})]
     else:
