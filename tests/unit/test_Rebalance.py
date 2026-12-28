@@ -1012,3 +1012,38 @@ def test_restart_at_expired_receipt(
     assert not http.post_ids
     assert json.loads(store.objects[FINDER.get_rebalance_path(True, "fake")])["expired"]
     decide.assert_not_called()
+
+
+def test_queued_runs_wait_for_each_bell_once(
+    http: AlpacaAnswers, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An opening run that trades into the close window leaves that wait to a new run."""
+    store = Bucket()
+    store.create_object(FINDER.get_decision_path(str(FRIDAY)), "{}")
+    store.write_object(
+        FINDER.get_target_path(), target(at=eastern(FRIDAY, 16, 1), id=str(FRIDAY))
+    )
+    http.move(TUESDAY, 8, 45)
+    sleeps: list[float] = []
+
+    def wait(seconds: float) -> None:
+        sleeps.append(seconds)
+        http.advance(seconds)
+
+    def answer(method: str, url: str, **kwargs: Any) -> Mock:
+        response = http.answer(method, url, **kwargs)
+        if method == "POST" and kwargs["json"]["side"] == "buy":
+            http.move(TUESDAY, 11, 45)
+        return response
+
+    monkeypatch.setattr(module, "sleep", wait)
+    monkeypatch.setattr(Exchange.requests, "request", answer)
+    output = FINDER.get_target_file(tmp_path)
+    decide = Mock()
+    Rebalance(store, http.exchange).run(output, decide)
+    decide.assert_not_called()
+    assert sleeps == [2701]
+    for _ in range(3):
+        Rebalance(store, http.exchange).run(output, decide)
+    decide.assert_called_once()
+    assert sleeps == [2701, 4501] and len(http.post_ids) == 2

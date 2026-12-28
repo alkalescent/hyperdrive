@@ -2,16 +2,25 @@ name: Rebalance
 
 on:
   schedule:
-    # Every two hours from 6:19am to 6:19pm EST (7:19am to 7:19pm EDT).
+    # Hourly, 6:19am to 6:19pm EST (7:19am to 7:19pm EDT).
     - cron: "19 11 * * 1-5"
+    - cron: "19 12 * * 1-5"
     - cron: "19 13 * * 1-5"
+    - cron: "19 14 * * 1-5"
     - cron: "19 15 * * 1-5"
+    - cron: "19 16 * * 1-5"
     - cron: "19 17 * * 1-5"
+    - cron: "19 18 * * 1-5"
     - cron: "19 19 * * 1-5"
+    - cron: "19 20 * * 1-5"
     - cron: "19 21 * * 1-5"
+    - cron: "19 22 * * 1-5"
     - cron: "19 23 * * 1-5"
-    # 8:19pm EST / 9:19pm EDT on the same Eastern weekday.
+    # 7:19pm to 10:19pm EST (8:19pm to 11:19pm EDT) on the same Eastern weekday.
+    - cron: "19 0 * * 2-6"
     - cron: "19 1 * * 2-6"
+    - cron: "19 2 * * 2-6"
+    - cron: "19 3 * * 2-6"
   workflow_dispatch:
 
 permissions:
