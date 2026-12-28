@@ -152,6 +152,7 @@ class Rebalance:
         if output.is_symlink() or (output.exists() and not output.is_file()):
             raise ValueError("Decision output failed")
         published = None
+        receipt_error = None
         if output.is_file():
             body = output.read_bytes()
             target = Target.parse(body)
@@ -167,28 +168,35 @@ class Rebalance:
                 saved = None
             if saved is None or target.time > saved.time:
                 if saved and previous:
-                    self._report_replacement(previous)
-                    if saved.id != target.id and self._receipt(saved.id) is None:
-                        state, pending = self._pending()
-                        if not (
-                            state
-                            and pending
-                            and pending.id == saved.id
-                            and state.get("started")
-                        ):
-                            # Publish the replacement and its evidence in one write.
-                            # Keep the decision's exact JSON weight numbers.
-                            body = (
-                                body.rstrip()[:-1]
-                                + b',"replaces":'
-                                + json.dumps(saved.id).encode()
-                                + b"}"
-                            )
+                    candidates = self._replacement_ids(previous)
+                    if saved.id != target.id:
+                        candidates.append(saved.id)
+                    try:
+                        candidates = [
+                            candidate
+                            for candidate in candidates
+                            if self._receipt(candidate) is None
+                        ]
+                    except InterruptedError:
+                        raise
+                    except Exception as error:
+                        # Preserve the evidence and finish publishing before failing.
+                        receipt_error = error
+                    if candidates:
+                        # Keep the decision's exact JSON weight numbers.
+                        body = (
+                            body.rstrip()[:-1]
+                            + b',"replaces":'
+                            + json.dumps(candidates).encode()
+                            + b"}"
+                        )
                 self.store.write_object(path, body)
                 published = body
         self.store.create_object(done, json.dumps({"session": session}))
+        if receipt_error:
+            raise receipt_error
         if published:
-            self._report_replacement(published)
+            self._report_replacements(published)
 
     def _pending(self) -> tuple[dict[str, Any] | None, Target | None]:
         raw = self.store.read_object(self.active, missing_ok=True)
@@ -207,12 +215,25 @@ class Rebalance:
             except ValueError:
                 # Trading validates it; the next decision can replace it.
                 return
-            self._report_replacement(body)
+            self._report_replacements(body)
             self._expire(target, {"target": body.decode()}, now)
 
-    def _report_replacement(self, body: bytes) -> None:
-        missed = json.loads(body).get("replaces")
-        if isinstance(missed, str) and self._receipt(missed) is None:
+    @staticmethod
+    def _replacement_ids(body: bytes) -> list[str]:
+        candidates = json.loads(body).get("replaces", [])
+        return (
+            [item for item in candidates if isinstance(item, str)]
+            if isinstance(candidates, list)
+            else []
+        )
+
+    def _report_replacements(self, body: bytes) -> None:
+        for missed in self._replacement_ids(body):
+            if self._receipt(missed) is not None:
+                continue
+            state, pending = self._pending()
+            if state and pending and pending.id == missed and state.get("started"):
+                continue
             path = self.finder.get_rebalance_path(self.exchange.paper, missed)
             if self.store.create_object(path, '{"replaced": true}'):
                 raise ValueError("Target was replaced before it was traded")

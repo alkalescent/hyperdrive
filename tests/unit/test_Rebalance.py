@@ -881,6 +881,8 @@ def test_replacement_reports_only_a_stranded_target(
 
     decide.assert_called_once()
     assert Target.parse(store.objects[FINDER.get_target_path()]) == Target.parse(new)
+    if previous_status in {"absent", "traded"}:
+        assert store.objects[FINDER.get_target_path()] == new
     assert store.read_object(FINDER.get_decision_path(str(TUESDAY)))
     assert not http.post_ids
 
@@ -1047,3 +1049,98 @@ def test_queued_runs_wait_for_each_bell_once(
         Rebalance(store, http.exchange).run(output, decide)
     decide.assert_called_once()
     assert sleeps == [2701, 4501] and len(http.post_ids) == 2
+
+
+def test_unreadable_trade_journal_does_not_block_publication(
+    http: AlpacaAnswers, tmp_path: Path
+) -> None:
+    """Publish the new target while retaining evidence of a possible missed trade."""
+    store = Bucket()
+    active = FINDER.get_rebalance_path(True)
+    store.write_object(active, b"incomplete")
+    path = FINDER.get_target_path()
+    old_id = str(FRIDAY)
+    store.create_object(FINDER.get_decision_path(old_id), "{}")
+    store.write_object(path, target(at=eastern(FRIDAY, 16, 1), id=old_id))
+    http.move(TUESDAY, 12, 55)
+    new = target(at=eastern(TUESDAY, 13), id=str(TUESDAY))
+    decide = Mock(side_effect=lambda output: output.write_bytes(new))
+    output = FINDER.get_target_file(tmp_path)
+    runner = Rebalance(store, http.exchange)
+
+    with pytest.raises(json.JSONDecodeError):
+        runner.run(output, decide)
+    assert Target.parse(store.objects[path]) == Target.parse(new)
+    assert store.read_object(FINDER.get_decision_path(str(TUESDAY)))
+    assert not store.read_object(
+        FINDER.get_rebalance_path(True, old_id), missing_ok=True
+    )
+
+    del store.objects[active]
+    with pytest.raises(ValueError, match="replaced before it was traded"):
+        runner.run(output, decide)
+    runner.run(output, decide)
+    decide.assert_called_once()
+
+
+def test_decision_cannot_set_replacement_evidence(
+    http: AlpacaAnswers, tmp_path: Path
+) -> None:
+    """Only the order runner can report an earlier target as replaced."""
+    store = Bucket()
+    http.move(TUESDAY, 13, 1)
+    body = json.loads(target(at=http.broker.now, id=str(TUESDAY)))
+    body["replaces"] = ["old"]
+    decide = Mock(side_effect=lambda output: output.write_text(json.dumps(body)))
+    output = FINDER.get_target_file(tmp_path)
+    with pytest.raises(ValueError, match="reserved target field"):
+        Rebalance(store, http.exchange).run(output, decide)
+    assert not store.objects
+
+
+def test_same_target_id_is_not_its_own_replacement(
+    http: AlpacaAnswers, tmp_path: Path
+) -> None:
+    """An existing ID should never get a missed receipt for replacing itself."""
+    store = Bucket()
+    http.move(TUESDAY, 13, 1)
+    path = FINDER.get_target_path()
+    store.write_object(path, target(at=eastern(TUESDAY, 13), id=str(TUESDAY)))
+    new = target(at=http.broker.now, id=str(TUESDAY))
+    decide = Mock(side_effect=lambda output: output.write_bytes(new))
+    Rebalance(store, http.exchange).run(FINDER.get_target_file(tmp_path), decide)
+    assert store.objects[path] == new
+    assert not store.read_object(
+        FINDER.get_rebalance_path(True, str(TUESDAY)), missing_ok=True
+    )
+
+
+def test_receipt_read_error_preserves_decision_and_evidence(
+    http: AlpacaAnswers, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A receipt read failure cannot prevent the target or its marker from being saved."""
+    store = Bucket()
+    http.move(TUESDAY, 13, 1)
+    path = FINDER.get_target_path()
+    store.write_object(path, target(at=eastern(FRIDAY, 16, 1), id=str(FRIDAY)))
+    old_receipt = FINDER.get_rebalance_path(True, str(FRIDAY))
+    read = store.read_object
+
+    def fail_read(key: str, *, missing_ok: bool = False) -> bytes | None:
+        if key == old_receipt:
+            raise OSError("Receipt unavailable")
+        return read(key, missing_ok=missing_ok)
+
+    new = target(at=http.broker.now, id=str(TUESDAY))
+    decide = Mock(side_effect=lambda output: output.write_bytes(new))
+    output = FINDER.get_target_file(tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "read_object", fail_read)
+        with pytest.raises(OSError, match="Receipt unavailable"):
+            Rebalance(store, http.exchange).run(output, decide)
+    assert Target.parse(store.objects[path]) == Target.parse(new)
+    assert store.read_object(FINDER.get_decision_path(str(TUESDAY)))
+    with pytest.raises(ValueError, match="replaced before it was traded"):
+        Rebalance(store, http.exchange).run(output, decide)
+    Rebalance(store, http.exchange).run(output, decide)
+    decide.assert_called_once()

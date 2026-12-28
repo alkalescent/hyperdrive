@@ -58,9 +58,10 @@ The script may write a target to the path in `TARGET_FILE`:
 Use the decision's Eastern session date as the `id` and a UTC `time`. A failed
 run can call the script again for the same session. Keep the same `time` when
 returning the same allocation and emit a target only while it can still trade.
-The weights add up to at most 1. What they leave stays in cash. Every asset the account holds must be
-named, at 0 if it is to be sold. A target is used while it is at most five days
-old, and only once.
+The weights add up to at most 1. What they leave stays in cash. Every holding
+must be covered, including one carried over from the previous allocation at
+zero. A target is used while it is at most five days old, and only once.
+The runner reserves the `replaces` field for tracking missed allocations.
 
 A run while the market is open brings the account to the latest target. It sells
 first, waits up to a minute for the proceeds, buys with the cash that is there, and
@@ -75,10 +76,11 @@ leaves more than 1% of the account short. A failed catch-up still allows trading
 of the saved target, and a failed trade still allows the evening decision. The
 first error fails the run and any later errors are named in `private/logs/`.
 A saved target that gets replaced before trading starts leaves a receipt and
-fails one run. A target that reaches five days of age without a trade receipt
-also fails one run once it passes that limit, even on a day the market is closed.
-This includes unfinished allocations. The receipt retires the target so later
-runs can continue.
+fails one run. A target older than five days that lacks a trade receipt also
+fails one run, even when the market is closed. This includes unfinished
+allocations. The receipt retires the target so later runs can continue. If the
+trade journal is unreadable, the decision can still publish and the runner can
+check the displaced target again when the journal is readable.
 An asset named by the last target alone is sold if the account still holds it.
 An unrelated holding must be named by the new target before trading can proceed.
 
