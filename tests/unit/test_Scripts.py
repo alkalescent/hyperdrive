@@ -5,7 +5,7 @@ import json
 import runpy
 from collections.abc import Generator
 from contextlib import nullcontext
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -631,14 +631,32 @@ class TestExecuteOrder:
         self.run()
         assert kraken.sent == []
 
-    def test_no_order_before_the_alerts(
-        self, bucket: Any, kraken: KrakenAccount
+    def test_order_follows_the_wait_for_missing_alerts(
+        self, bucket: Any, kraken: KrakenAccount, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Fail the run, since the new signal has no order."""
+        """Order once ten minutes are over, since a failed update blocks nothing."""
+        waits: list[float] = []
+        ordered_after: list[float] = []
+
+        class Later(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> Any:
+                return datetime.now(tz) + timedelta(seconds=sum(waits))
+
+        def answer(_: Kraken, *args: Any) -> Any:
+            ordered_after.append(sum(waits))
+            return kraken(*args)
+
+        monkeypatch.setattr("hyperdrive.OrderGuard.sleep", waits.append)
+        monkeypatch.setattr("hyperdrive.OrderGuard.datetime", Later)
+        monkeypatch.setattr(Kraken, "make_auth_req", answer)
         bucket.Object("data/api/alerts.json").delete()
-        with pytest.raises(RuntimeError, match="are not out"):
-            self.run()
-        assert kraken.sent == []
+
+        self.run()
+
+        assert min(ordered_after) == pytest.approx(C.ALERT_WAIT, abs=C.ALERT_POLL_DELAY)
+        assert len(kraken.sent) == 1
+        assert self.rows()["orderId"].tolist() == ["O1"]
 
     def test_test_order_leaves_no_record(
         self, bucket: Any, kraken: KrakenAccount, monkeypatch: pytest.MonkeyPatch

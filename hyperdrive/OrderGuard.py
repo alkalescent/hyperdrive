@@ -126,5 +126,5 @@ class OrderGuard:
                     continue
                 if placed:
                     return placed
-            print(f"The exchange has no order {client_id}")
+            print(f"No order {client_id} was found")
             raise

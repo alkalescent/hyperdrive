@@ -184,7 +184,7 @@ class TestOrderGuard:
         exchange.before_arrival = MagicMock(side_effect=Exception("Insufficient funds"))
         with pytest.raises(Exception, match="Insufficient funds"):
             order(exchange)
-        assert capsys.readouterr().out == f"The exchange has no order {ID}\n"
+        assert capsys.readouterr().out == f"No order {ID} was found\n"
 
         exchange.before_arrival = lambda: None
         with pytest.raises(
