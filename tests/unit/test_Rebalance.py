@@ -222,7 +222,9 @@ def test_recover_sale_before_buy(partial: bool) -> None:
         FINDER.get_target_path(),
         target('{"AAA":0,"BBB":0,"CCC":1}', at=broker.now, id="new"),
     )
-    rebalance.trade(broker.now)
+    # An order that did not fill fails the run once the allocation is recorded
+    with pytest.raises(ValueError, match="fill") if partial else nullcontext():
+        rebalance.trade(broker.now)
     assert broker.sent == [
         ("AAA", C.SELL, {"quantity": D(4)}),
         ("BBB", C.BUY, {"amount": D(40 if partial else 80)}),
@@ -273,8 +275,10 @@ def test_order_boundary(condition: str) -> None:
         )
     if condition == "expired":
         broker.now += timedelta(seconds=1)
-    unrelated = pytest.raises(ValueError, match="unrelated open orders")
-    with unrelated if condition == "unrelated" else nullcontext():
+    refusal = {"unrelated": "unrelated open orders", "gap": "did not fill"}.get(
+        condition
+    )
+    with pytest.raises(ValueError, match=refusal) if refusal else nullcontext():
         Rebalance(store, broker).trade(NOW)
     if condition == "gap":
         assert broker.sent == [("BBB", C.BUY, {"quantity": D(3), "limit_price": D(30)})]

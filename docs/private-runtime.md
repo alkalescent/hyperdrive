@@ -62,9 +62,9 @@ If a run stops halfway, the next one finds its orders at the broker by their IDs
 and finishes that target before it takes a newer one. Nothing else may trade in
 the account.
 
-A target that is wrong or does not fit the account fails the run, after the
-evening's decision was made. The reason is in `private/logs/`. A target that is
-older than five days is left alone.
+A target that is wrong or does not fit the account fails the run, and so does an
+order that did not fill completely. The evening's decision is still made. The
+reason is in `private/logs/`. A target that is older than five days is left alone.
 
 The runs start several times a day, because GitHub starts them late. One that
 begins up to 90 minutes before the opening or the closing bell waits for it.

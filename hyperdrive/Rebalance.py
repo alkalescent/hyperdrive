@@ -252,6 +252,11 @@ class Rebalance:
             self.finder.get_rebalance_path(exchange.paper, target.id),
             json.dumps(state, default=str),
         )
+        # After the record, so that this fails one run and holds back no later target
+        if any(
+            order and order["status"] != "filled" for order in state["orders"].values()
+        ):
+            raise ValueError("An order did not fill")
 
     def _size(
         self, target: Target, symbol: str, side: str, asset: TradeAsset
