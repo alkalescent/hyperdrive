@@ -129,7 +129,10 @@ TARGET_TIME = "time"
 TARGET_WEIGHTS = "weights"
 TARGET_MAX_AGE_DAYS = 5
 ALPACA_MIN_ORDER = 1
+ORDER_REFUSALS = (403, 422)  # Alpaca turned this one order down
 STRATEGY_WAIT_MINUTES = 90
+BUYING_POWER_WAITS = (5, 15, 40)  # seconds, while a sale's proceeds arrive
+REBALANCE_TOLERANCE = "0.01"  # of equity, that a buy may fall short of its weight
 
 # API
 BAL = "Bal"

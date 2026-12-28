@@ -57,14 +57,17 @@ named, at 0 if it is to be sold. A target is used while it is at most five days
 old, and only once.
 
 A run while the market is open brings the account to the latest target. It sells
-first, buys with the cash that is there, and records each order in the bucket.
+first, waits up to a minute for the proceeds, buys with the cash that is there, and
+records each order in the bucket.
 If a run stops halfway, the next one finds its orders at the broker by their IDs
 and finishes that target before it takes a newer one. Nothing else may trade in
 the account.
 
-A target that is wrong or does not fit the account fails the run, and so does an
-order that did not fill completely. The evening's decision is still made. The
+A target that is wrong or does not fit the account fails the run. So does an order
+that the broker refuses or does not fill completely, and a buy that buying power
+leaves more than 1% of the account short. The evening's decision is still made. The
 reason is in `private/logs/`. A target that is older than five days is left alone.
+An asset that only the last target named is sold.
 
 The runs start several times a day, because GitHub starts them late. One that
 begins up to 90 minutes before the opening or the closing bell waits for it.

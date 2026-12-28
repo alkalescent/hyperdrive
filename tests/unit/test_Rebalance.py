@@ -14,17 +14,26 @@ from hyperdrive import Constants as C
 from hyperdrive import Rebalance as module
 from hyperdrive.Exchange import (
     AlpacaEx,
+    AlpacaRequestError,
     TradeAsset,
     TradeBalance,
     TradeHolding,
     TradeOrder,
 )
-from hyperdrive.Rebalance import Rebalance
+from hyperdrive.Rebalance import Rebalance, Target, _client_id
 from hyperdrive.Storage import Store
 
 D = Decimal
 NOW = datetime(2026, 11, 27, 15, tzinfo=UTC)
 FINDER = C.PathFinder()
+
+
+@pytest.fixture(autouse=True)
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Record each wait in place of sleeping."""
+    seconds: list[float] = []
+    monkeypatch.setattr(module, "sleep", seconds.append)
+    return seconds
 
 
 class Bucket(Store):
@@ -63,6 +72,7 @@ class Broker(AlpacaEx):
         self.positions = {"AAA": TradeHolding(D(4), D(4), D(80))}
         self.orders: dict[str, TradeOrder] = {}
         self.sent: list[tuple[str, str, dict[str, Decimal]]] = []
+        self.refused: dict[str, int] = {}
         self.interrupt = False
         self.partial = False
         self.unrelated = False
@@ -88,6 +98,12 @@ class Broker(AlpacaEx):
         """Report the simulated time."""
         return self.now, self.session[0] <= self.now < self.session[1], self.session[1]
 
+    def next_day(self) -> None:
+        """Move to the same time of the next session."""
+        self.now += timedelta(days=1)
+        opening, close = self.session
+        self.session = (opening + timedelta(days=1), close + timedelta(days=1))
+
     def asset(self, symbol: str) -> TradeAsset:
         """Return the fake asset constraints."""
         if symbol == "BAD":
@@ -104,6 +120,8 @@ class Broker(AlpacaEx):
         amount, quantity, limit_price = map(
             size.get, ("amount", "quantity", "limit_price")
         )
+        if symbol in self.refused:
+            raise AlpacaRequestError(self.refused[symbol], "insufficient buying power")
         self.sent.append((symbol, side, size))
         order = TradeOrder(client_id, client_id, "filled", D(0), None)
         if side == C.SELL:
@@ -231,9 +249,7 @@ def test_recover_sale_before_buy(partial: bool) -> None:
     ]
     assert store.read_object(FINDER.get_rebalance_path(True, "fake"))
     store.write_object(FINDER.get_target_path(), target())
-    broker.now += timedelta(days=1)
-    opening, close = broker.session
-    broker.session = (opening + timedelta(days=1), close + timedelta(days=1))
+    broker.next_day()
     rebalance.trade(broker.now)
     assert len(broker.sent) == 2
 
@@ -389,3 +405,162 @@ def test_newer_target_before_first_order_and_id_replay() -> None:
     store.write_object(path, target('{"CCC":0,"BBB":1}', at=broker.now, id="new"))
     rebalance.trade(broker.now)
     assert len(broker.sent) == 2
+
+
+@pytest.mark.parametrize("status", C.ORDER_REFUSALS)
+def test_refused_order_holds_back_no_later_target(status: int) -> None:
+    """A refused order fails its run with the reason saved, and is not sent again."""
+    store, broker = Bucket(), Broker()
+    path = FINDER.get_target_path()
+    store.write_object(path, target('{"AAA":0,"BBB":0.4,"CCC":0.4}'))
+    broker.refused = {"BBB": status}
+    rebalance = Rebalance(store, broker)
+    with pytest.raises(ValueError, match="fill"):
+        rebalance.trade(broker.now)
+    assert [symbol for symbol, _, _ in broker.sent] == ["AAA", "CCC"]
+    receipt = store.read_object(FINDER.get_rebalance_path(True, "fake"))
+    assert receipt and b"insufficient buying power" in receipt
+    rebalance.trade(broker.now)
+    assert len(broker.sent) == 2
+    broker.next_day()
+    broker.refused = {}
+    store.write_object(path, target('{"BBB":0.5,"CCC":0.4}', at=broker.now, id="new"))
+    rebalance.trade(broker.now)
+    assert broker.sent[-1][0] == "BBB"
+
+
+@pytest.mark.parametrize("status", [401, 429, 500])
+def test_broker_failure_is_resumed(tmp_path: Path, status: int) -> None:
+    """A failure that says nothing on the order leaves it to the next run."""
+    store, broker = Bucket(), Broker()
+    store.write_object(FINDER.get_target_path(), target())
+    broker.refused = {"BBB": status}
+    broker.now = broker.session[1] - timedelta(minutes=30)
+    rebalance = Rebalance(store, broker)
+
+    def close(*_: Any) -> None:
+        broker.now = broker.session[1]
+
+    decide = Mock()
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(AlpacaRequestError):
+        patch.setattr(module, "sleep", close)
+        rebalance.run(FINDER.get_target_file(tmp_path), decide)
+    decide.assert_called_once()
+    broker.next_day()
+    broker.now = broker.session[0]
+    broker.refused = {}
+    rebalance.trade(broker.now)
+    assert [symbol for symbol, _, _ in broker.sent] == ["AAA", "BBB"]
+
+
+@pytest.mark.parametrize("late", [0, 20, 60, 61])
+def test_wait_for_proceeds(
+    monkeypatch: pytest.MonkeyPatch, waits: list[float], late: int
+) -> None:
+    """Wait a minute for the proceeds of a sale, then say that a buy fell short."""
+    store, broker = Bucket(), Broker()
+
+    def balance() -> TradeBalance:
+        arrived = not broker.sent or sum(waits) >= late
+        return TradeBalance(D(100), broker.cash if arrived else D(20))
+
+    broker.get_trade_balance = Mock(side_effect=balance)
+    store.write_object(FINDER.get_target_path(), target())
+    failure = pytest.raises(ValueError, match="short") if late > 60 else nullcontext()
+    with failure:
+        Rebalance(store, broker).trade(NOW)
+    assert sum(waits) == (0 if not late else 20 if late == 20 else 60)
+    bought = [("BBB", C.BUY, {"amount": D(80)})] if late <= 60 else []
+    assert broker.sent[1:] == bought
+    assert store.read_object(FINDER.get_rebalance_path(True, "fake"))
+
+
+def test_small_shortfall_is_no_reason_to_wait(waits: list[float]) -> None:
+    """The last buy may lack up to 1% of the account after the prices have moved."""
+    store, broker = Bucket(), Broker()
+    broker.get_trade_balance = Mock(
+        side_effect=lambda: TradeBalance(D(200), broker.cash)
+    )
+    broker.cash = D(118)
+    store.write_object(FINDER.get_target_path(), target('{"AAA":0,"BBB":1}'))
+    Rebalance(store, broker).trade(NOW)
+    assert broker.sent[-1] == ("BBB", C.BUY, {"amount": D(198)})
+    assert not waits
+
+
+def test_sell_what_only_the_last_target_named() -> None:
+    """A target may be decided before the one before it has bought everything."""
+    store, broker = Bucket(), Broker()
+    broker.ask = broker.price = D(20)
+    path = FINDER.get_target_path()
+    store.write_object(path, target())
+    rebalance = Rebalance(store, broker)
+    rebalance.trade(broker.now)
+    broker.next_day()
+    store.write_object(path, target('{"AAA":0,"CCC":0.5}', at=broker.now, id="new"))
+    broker.now = broker.session[1] - timedelta(seconds=30)
+    rebalance.trade(broker.now)
+    assert len(broker.sent) == 2
+    broker.next_day()
+    broker.now = broker.session[0]
+    rebalance.trade(broker.now)
+    assert [(symbol, side) for symbol, side, _ in broker.sent[2:]] == [
+        ("BBB", C.SELL),
+        ("CCC", C.BUY),
+    ]
+
+
+def test_order_found_before_the_first_is_sent() -> None:
+    """Save the state when the first order was already at the broker."""
+    store, broker = Bucket(), Broker()
+    sale = _client_id(Target.parse(target()), "AAA", C.SELL)
+    broker.orders[sale] = TradeOrder(sale, sale, "filled", D(4), D(20))
+    broker.cash = D(100)
+    store.write_object(FINDER.get_target_path(), target())
+    Rebalance(store, broker).trade(NOW)
+    assert [symbol for symbol, _, _ in broker.sent] == ["BBB"]
+
+
+@pytest.mark.parametrize(
+    "reset, wait", [("1010", 10), ("900", 1), ("9999", 60), ("", 60)]
+)
+@pytest.mark.parametrize("refusals", [1, 3])
+def test_rate_limit(
+    monkeypatch: pytest.MonkeyPatch, reset: str, wait: float, refusals: int
+) -> None:
+    """Wait as long as the broker asks, twice at most."""
+    from hyperdrive import Exchange
+
+    answers = [Mock(ok=False, status_code=429, headers={"X-RateLimit-Reset": reset})]
+    answers = answers * refusals + [Mock(ok=True, status_code=200, content=b"{}")]
+    request, waits = Mock(side_effect=answers), []
+    monkeypatch.setattr(Exchange.requests, "request", request)
+    monkeypatch.setattr(Exchange, "sleep", waits.append)
+    monkeypatch.setattr(Exchange.time, "time", lambda: 1000.0)
+    for key in ("ALPACA_PAPER", "ALPACA_PAPER_SECRET"):
+        monkeypatch.setenv(key, "fixture")
+    exchange = AlpacaEx(paper=True)
+    failure = pytest.raises(AlpacaRequestError) if refusals == 3 else nullcontext()
+    with failure:
+        exchange.make_request("GET", "account")
+    assert waits == [wait] * min(refusals, 2)
+
+
+def test_failure_leaves_its_reason_in_the_bucket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The public log says only that the run failed."""
+    from hyperdrive import Exchange, PrivateRun, Storage
+
+    store, broker = Bucket(), Broker()
+    broker.market_session = Mock(side_effect=AlpacaRequestError(500, "internal error"))
+    monkeypatch.setattr(Storage, "Store", lambda: store)
+    monkeypatch.setattr(Exchange, "AlpacaEx", lambda **_: broker)
+    monkeypatch.setattr(sys, "argv", ["fixture", "rebalance"])
+    monkeypatch.setattr(PrivateRun, "quiet_cli", lambda task: task())
+    with pytest.raises(AlpacaRequestError):
+        PrivateRun.main()
+    ((path, body),) = store.objects.items()
+    path = path.replace("\\", "/")
+    assert path.startswith("private/logs/20") and path.endswith("Z-rebalance.log")
+    assert b"internal error" in body
