@@ -1,7 +1,11 @@
 """Tests for the Workflow module."""
 
+import os
 import re
 import runpy
+import subprocess
+import sys
+import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -246,6 +250,67 @@ def test_actions_are_pinned_to_a_commit() -> None:
     assert uses - pinned == {"./.github/actions/setup", "./.github/workflows/test.yml"}
     # Only the setup action names this one, so its file was read too.
     assert "astral-sh/setup-uv" in {name.split("@")[0] for name in pinned}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The job runs on Ubuntu")
+@pytest.mark.parametrize("refused", [False, True])
+def test_keepalive_enables_workflows_with_its_own_token(
+    tmp_path: Path, refused: bool
+) -> None:
+    """The job installs nothing, tries every workflow and fails when one is refused."""
+    (job,) = WORKFLOWS["keepalive"]["jobs"].values()
+    (step,) = job["steps"]
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert job["permissions"] == {"actions": "write"}
+
+    log = tmp_path / "calls"
+    gh = tmp_path / "gh"
+    gh.write_text(
+        '#!/bin/bash\nif [ "$2" = --paginate ]; then printf "1\\n2\\n"; exit; fi\n'
+        f'echo "$4" >> "{log}"\n'
+        + ('[ "${4%/1/enable}" = "$4" ]\n' if refused else ""),
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_REPOSITORY": "owner/repo",
+    }
+    run = subprocess.run(
+        ["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True
+    )
+    path = "repos/owner/repo/actions/workflows"
+    assert log.read_text().split() == [f"{path}/1/enable", f"{path}/2/enable"]
+    assert run.returncode == refused
+    assert ("workflows 1\n" in run.stdout) == refused
+
+
+def test_the_order_step_holds_exchange_keys_only_while_it_trades() -> None:
+    """Paused trading needs no key, and trading again needs them back."""
+    script = Path("scripts/execute_order.py").read_text(encoding="utf-8")
+    trading = "\nshould_order = False" not in script
+    keys = re.compile(r"(BINANCE|KRAKEN)\w*_(KEY|SECRET)")
+    steps = [
+        step
+        for workflow in ("predict", "pr")
+        for job in WORKFLOWS[workflow]["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("name") == "Execute order"
+    ]
+    assert [any(map(keys.fullmatch, step["env"])) for step in steps] == [trading] * 2
+
+
+def test_the_job_that_may_publish_builds_nothing() -> None:
+    """A build tool runs without the token that uploads to PyPI."""
+    jobs = WORKFLOWS["release"]["jobs"]
+    uploaders = [
+        name for name, job in jobs.items() if "id-token" in job.get("permissions", {})
+    ]
+    assert uploaders == ["publish"]
+    assert not [step for step in jobs["publish"]["steps"] if "run" in step]
+    project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    tools = project["build-system"]["requires"]
+    assert tools and all("==" in tool for tool in tools)
 
 
 class TestWorkFlow:

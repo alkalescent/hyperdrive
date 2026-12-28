@@ -17,17 +17,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
+    # The job's own token does this, and nothing is installed beside it.
+    permissions:
+      actions: write
+
     steps:
-      - name: Checkout repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python and uv
-        uses: ./.github/actions/setup
-
-      - name: Install dependencies
-        run: make ci
-
       - name: Enable workflows
         env:
-          GITHUB: ${{ secrets.GITHUB }}
-        run: uv run --frozen --no-dev --group keepalive python util/keepalive.py
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # After 60 quiet days GitHub pauses every schedule, this job's own too, so the
+          # active ones are enabled again each day. One that a person disabled stays off.
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows" \
+            --jq '.workflows[] | select(.state == "active" or .state == "disabled_inactivity") | .id')
+          refused=""
+          for id in $ids; do
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$id/enable" || refused="$refused $id"
+          done
+          if [ -n "$refused" ]; then
+            echo "::error::GitHub refused to enable workflows$refused"
+            exit 1
+          fi

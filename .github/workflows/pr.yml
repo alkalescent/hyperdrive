@@ -66,7 +66,8 @@ jobs:
   version:
     name: Version Preview
     needs: test
-    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
+    # A fork's pull request publishes nothing under this project's name.
+    if: ${{ !startsWith(github.head_ref, 'renovate/') && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -533,9 +534,10 @@ jobs:
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
         S3_BUCKET: ${{ secrets.S3_DEV_BUCKET }}
-        BINANCE_TESTNET_KEY: ${{ secrets.BINANCE_TESTNET_KEY }}
-        BINANCE_TESTNET_SECRET: ${{ secrets.BINANCE_TESTNET_SECRET }}
-        KRAKEN_KEY: ${{ secrets.KRAKEN_KEY }}
-        KRAKEN_SECRET: ${{ secrets.KRAKEN_SECRET }}
+        # The exchange keys return when execute_order.py sets should_order again.
+        # BINANCE_TESTNET_KEY: ${{ secrets.BINANCE_TESTNET_KEY }}
+        # BINANCE_TESTNET_SECRET: ${{ secrets.BINANCE_TESTNET_SECRET }}
+        # KRAKEN_KEY: ${{ secrets.KRAKEN_KEY }}
+        # KRAKEN_SECRET: ${{ secrets.KRAKEN_SECRET }}
         PREF_EXCHANGE: ${{ secrets.PREF_EXCHANGE }}
       run: uv run --frozen --no-dev python scripts/execute_order.py
