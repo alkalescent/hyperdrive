@@ -85,9 +85,11 @@ An asset named by the last target alone is sold if the account still holds it.
 An unrelated holding must be named by the new target before trading can proceed.
 
 The schedule plans hourly starts from 11:19 UTC through 03:19 UTC on the same
-Eastern weekday. GitHub serializes runs. A run can wait up to 90 minutes plus
-one second for the bell near its actual start. Later runs read the current clock
-and saved records when they leave the queue. Each job has a 240-minute limit.
+Eastern weekday, and on Sunday from 15:19 UTC, so that a start hours late still
+reaches Monday's session. GitHub serializes runs. A run can wait up to 90 minutes
+plus one second for the bell near its actual start. Later runs read the current
+clock and saved records when they leave the queue. Each job has a 240-minute
+limit.
 
 It trades Alpaca's paper account (`ALPACA_PAPER`, `ALPACA_PAPER_SECRET`). A live
 account needs the variable `REBALANCE_LIVE` set to `true` and keys of its own

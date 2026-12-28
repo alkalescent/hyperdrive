@@ -16,11 +16,21 @@ on:
     - cron: "19 21 * * 1-5"
     - cron: "19 22 * * 1-5"
     - cron: "19 23 * * 1-5"
-    # 7:19pm to 10:19pm EST (8:19pm to 11:19pm EDT) on the same Eastern weekday.
-    - cron: "19 0 * * 2-6"
-    - cron: "19 1 * * 2-6"
-    - cron: "19 2 * * 2-6"
-    - cron: "19 3 * * 2-6"
+    # 7:19pm to 10:19pm EST (8:19pm to 11:19pm EDT) on the same Eastern day, Sunday included,
+    # and Sunday afternoon, so that a start hours late still reaches Monday's session.
+    - cron: "19 0 * * 1-6"
+    - cron: "19 1 * * 1-6"
+    - cron: "19 2 * * 1-6"
+    - cron: "19 3 * * 1-6"
+    - cron: "19 15 * * 0"
+    - cron: "19 16 * * 0"
+    - cron: "19 17 * * 0"
+    - cron: "19 18 * * 0"
+    - cron: "19 19 * * 0"
+    - cron: "19 20 * * 0"
+    - cron: "19 21 * * 0"
+    - cron: "19 22 * * 0"
+    - cron: "19 23 * * 0"
   workflow_dispatch:
 
 permissions:

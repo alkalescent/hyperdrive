@@ -53,9 +53,36 @@ def test_rebalance_runs_hourly_across_utc_midnight() -> None:
     workflow = WORKFLOWS["rebalance"]
     assert [entry["cron"] for entry in workflow[True]["schedule"]] == [
         *(f"19 {hour} * * 1-5" for hour in range(11, 24)),
-        *(f"19 {hour} * * 2-6" for hour in range(4)),
+        *(f"19 {hour} * * 1-6" for hour in range(4)),
+        *(f"19 {hour} * * 0" for hour in range(15, 24)),
     ]
     assert workflow["jobs"]["build"]["timeout-minutes"] == 240
+
+
+@pytest.mark.parametrize("opens", [timedelta(hours=14.5), timedelta(hours=13.5)])
+def test_a_late_start_reaches_every_session(opens: timedelta) -> None:
+    """A delay that all planned starts share leaves one in each day's session.
+
+    The open is 14:30 UTC in winter and 13:30 in summer, and a start waits 90
+    minutes for it. Monday needs starts on Sunday.
+    """
+    week = timedelta(days=7)
+    planned = []
+    for schedule in WORKFLOWS["rebalance"][True]["schedule"]:
+        minute, hour, *_, days = schedule["cron"].split()
+        first, last = (int(day) for day in (days[0], days[-1]))
+        planned += [
+            timedelta(days=day, hours=int(hour), minutes=int(minute))
+            for day in range(first, last + 1)
+        ]
+    for day in range(1, 6):
+        start = timedelta(days=day) + opens - timedelta(minutes=90)
+        close = timedelta(days=day) + opens + timedelta(hours=6.5)
+        for delay in range(24):
+            starts = [plan + timedelta(hours=delay) for plan in planned]
+            assert any(
+                start <= late < close or start <= late - week < close for late in starts
+            ), (day, delay)
 
 
 def longest_wait() -> timedelta:
