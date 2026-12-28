@@ -35,6 +35,9 @@ failed. The commit and all output of the script are saved in the bucket under
 `private/logs/`. The files a script saves belong in the bucket's `private/`
 folder too.
 
+A failed script fails its run. `forward` comes after the signal and the order, so
+its failure stops neither.
+
 ## Rebalance
 
 After the market's close, `rebalance` runs `runtime/decide.py` once per session.
@@ -58,6 +61,10 @@ first, buys with the cash that is there, and records each order in the bucket.
 If a run stops halfway, the next one finds its orders at the broker by their IDs
 and finishes that target before it takes a newer one. Nothing else may trade in
 the account.
+
+A target that is wrong or does not fit the account fails the run, and so does an
+order that did not fill completely. The evening's decision is still made. The
+reason is in `private/logs/`. A target that is older than five days is left alone.
 
 The runs start several times a day, because GitHub starts them late. One that
 begins up to 90 minutes before the opening or the closing bell waits for it.

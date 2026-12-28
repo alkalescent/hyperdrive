@@ -99,10 +99,29 @@ class Rebalance:
                 return
             sleep((opening - now).total_seconds() + 1)
             now, is_open, _ = self.exchange.market_clock()
+        failure = None
         if is_open and opening <= now < close:
-            self.trade(now)
+            try:
+                self.trade(now)
+            except ValueError as error:
+                # The evening's decision is still made: it may replace a bad target
+                failure = error
             now, is_open, _ = self.exchange.market_clock()
+        self._decide(now, is_open, close, output, decide)
+        if failure:
+            raise failure
 
+    def _decide(
+        self,
+        now: datetime,
+        is_open: bool,
+        close: datetime,
+        output: Path,
+        decide: Callable[[Path], None],
+    ) -> None:
+        """Make the day's decision once, after a close that is near or past."""
+        day = close.astimezone(C.TZ).date()
+        wait = timedelta(minutes=C.STRATEGY_WAIT_MINUTES)
         if now < close:
             if close - now > wait:
                 return
@@ -130,10 +149,14 @@ class Rebalance:
                 self.store.create_object(done, "{}")
 
     def trade(self, now: datetime) -> None:
-        """Resume an unfinished allocation before accepting a newer target."""
+        """Resume an unfinished allocation before accepting a newer target.
+
+        A target that was not traded in time is left alone. Any other reason not to
+        trade is an error.
+        """
         raw = self.store.read_object(self.active, missing_ok=True)
-        state = json.loads(raw) if raw else None
         try:
+            state = json.loads(raw) if raw else None
             pending = Target.parse(state["target"]) if state else None
             if state and pending and not self._receipt(pending):
                 if not pending.fresh(now):
@@ -162,6 +185,7 @@ class Rebalance:
                 self.finder.get_private_log_path(sha256(str(now).encode()).hexdigest()),
                 f"Trade validation failed: {error}\n",
             )
+            raise
 
     def _receipt(self, target: Target) -> bytes | None:
         path = self.finder.get_rebalance_path(self.exchange.paper, target.id)
@@ -228,6 +252,11 @@ class Rebalance:
             self.finder.get_rebalance_path(exchange.paper, target.id),
             json.dumps(state, default=str),
         )
+        # After the record, so that this fails one run and holds back no later target
+        if any(
+            order and order["status"] != "filled" for order in state["orders"].values()
+        ):
+            raise ValueError("An order did not fill")
 
     def _size(
         self, target: Target, symbol: str, side: str, asset: TradeAsset

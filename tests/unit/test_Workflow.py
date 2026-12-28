@@ -107,7 +107,9 @@ def test_a_failed_check_fails_the_run_after_the_order() -> None:
     """An error leaves no answer, so the run predicts and orders without one."""
     *_, check, _, _, _, report = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
     assert check["continue-on-error"] is True
-    assert report["if"] == f"steps.{check['id']}.outcome == 'failure'"
+    # A failed private record before it hides neither its error nor its exit code.
+    failed = f"steps.{check['id']}.outcome == 'failure'"
+    assert report["if"] == f"${{{{ !cancelled() && {failed} }}}}"
     assert report["run"].splitlines()[-1] == "exit 1"
 
 
@@ -146,11 +148,11 @@ def test_no_switch_turns_on_another() -> None:
 
 
 def test_the_private_record_cannot_hold_up_the_signal() -> None:
-    """It comes after the order, and neither its error nor its time ends the run."""
+    """It comes after the order, for a short time, and its error shows on the run."""
     *_, order, record, _ = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
     assert "scripts/execute_order.py" in order["run"]
     assert "scripts/run_private.py forward" in record["run"]
-    assert record["continue-on-error"] is True
+    assert not record.get("continue-on-error")
     # Inside the half hour that the wait for midnight leaves
     assert record["timeout-minutes"] <= 15
     # It gets the paper account alone.
