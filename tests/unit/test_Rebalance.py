@@ -197,11 +197,10 @@ def test_refuse_before_order(body: bytes) -> None:
     )
 
 
-@pytest.mark.parametrize("age", [timedelta(days=5, seconds=1), timedelta(seconds=-1)])
-def test_leave_an_untimely_target_alone(age: timedelta) -> None:
-    """A target that was never traded in time does not fail each run that follows."""
+def test_leave_a_future_target_alone() -> None:
+    """A target timestamped in the future is left for a later run."""
     store, broker = Bucket(), Broker()
-    store.write_object(FINDER.get_target_path(), target(at=NOW - age))
+    store.write_object(FINDER.get_target_path(), target(at=NOW + timedelta(seconds=1)))
     Rebalance(store, broker).trade(NOW)
     assert not broker.sent
 
@@ -276,6 +275,8 @@ def test_expired_recovery() -> None:
         NOW + days + timedelta(hours=2),
     )
     store.write_object(FINDER.get_target_path(), target(at=broker.now))
+    with pytest.raises(ValueError, match="expired"):
+        rebalance.trade(broker.now)
     rebalance.trade(broker.now)
     assert len(broker.sent) == 1
     receipt = store.read_object(FINDER.get_rebalance_path(True, "fake"))
@@ -845,3 +846,169 @@ def test_carry_only_held_assets_after_merger(
     assert [order[:2] for order in http.broker.sent] == (
         [] if unrelated else [("AAA", C.SELL), ("BBB", C.BUY)]
     )
+
+
+@pytest.mark.parametrize("previous_status", ["absent", "traded", "unused", "started"])
+def test_replacement_reports_only_a_stranded_target(
+    http: AlpacaAnswers, tmp_path: Path, previous_status: str
+) -> None:
+    """Keep a new decision and fail only if an older target lost its chance."""
+    store = Bucket()
+    http.move(TUESDAY, 13, 1)
+    old_id = str(FRIDAY)
+    old = target(at=eastern(FRIDAY, 16, 1), id=old_id)
+    if previous_status != "absent":
+        store.write_object(FINDER.get_target_path(), old)
+    if previous_status == "traded":
+        store.create_object(FINDER.get_rebalance_path(True, old_id), "{}")
+    if previous_status == "started":
+        store.write_object(
+            FINDER.get_rebalance_path(True),
+            json.dumps({"target": old.decode(), "started": True}),
+        )
+    new = target(at=http.broker.now, id=str(TUESDAY))
+    decide = Mock(side_effect=lambda path: path.write_bytes(new))
+    runner = Rebalance(store, http.exchange)
+    output = FINDER.get_target_file(tmp_path)
+
+    with (
+        pytest.raises(ValueError, match="replaced before it was traded")
+        if previous_status == "unused"
+        else nullcontext()
+    ):
+        runner.run(output, decide)
+    runner.run(output, decide)
+
+    decide.assert_called_once()
+    assert Target.parse(store.objects[FINDER.get_target_path()]) == Target.parse(new)
+    assert store.read_object(FINDER.get_decision_path(str(TUESDAY)))
+    assert not http.post_ids
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_expiry_reports_once_even_when_closed(
+    http: AlpacaAnswers, tmp_path: Path, started: bool
+) -> None:
+    """An expired allocation leaves a receipt even without a newer decision."""
+    store = Bucket()
+    http.move(MONDAY, 10)
+    store.create_object(FINDER.get_decision_path(str(FRIDAY)), "{}")
+    old = target(at=http.broker.now - timedelta(days=5, seconds=1), id="old")
+    state = {
+        "target": old.decode(),
+        "started": True,
+        "orders": {"sale": {"status": "filled"}},
+    }
+    store.write_object(FINDER.get_target_path(), old)
+    if started:
+        store.write_object(FINDER.get_rebalance_path(True), json.dumps(state))
+    output = FINDER.get_target_file(tmp_path)
+    decide = Mock()
+    with pytest.raises(ValueError, match="expired without a trade receipt"):
+        Rebalance(store, http.exchange).run(output, decide)
+    Rebalance(store, http.exchange).run(output, decide)
+    receipt = json.loads(store.objects[FINDER.get_rebalance_path(True, "old")])
+    assert receipt == (state if started else {"target": old.decode()}) | {
+        "expired": True
+    }
+    decide.assert_not_called()
+    assert not http.post_ids
+
+
+class CrashingBucket(Bucket):
+    """Kill a run from either side of one atomic object write."""
+
+    def __init__(self) -> None:
+        """Start counting after the fixture has written its initial state."""
+        super().__init__()
+        self.writes: list[str] = []
+        self.crash_at = 0
+        self.after = False
+
+    def write_object(self, key: str, body: str | bytes) -> None:
+        """Interrupt before or after the selected write."""
+        self.writes.append(key)
+        crash = len(self.writes) == self.crash_at
+        if crash and not self.after:
+            raise InterruptedError("Killed at write")
+        super().write_object(key, body)
+        if crash:
+            raise InterruptedError("Killed at write")
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["before", "after"])
+@pytest.mark.parametrize(
+    "write",
+    range(1, 9),
+    ids=[
+        "target",
+        "decision",
+        "missed",
+        "journal",
+        "started",
+        "sale",
+        "buy",
+        "receipt",
+    ],
+)
+def test_restart_at_each_catch_up_write(
+    tmp_path: Path, http: AlpacaAnswers, write: int, after: bool
+) -> None:
+    """Recover the decision, missed receipt and every order exactly once."""
+    store = CrashingBucket()
+    path = FINDER.get_target_path()
+    old_id, new_id = "old", str(FRIDAY)
+    store.write_object(path, target(at=eastern(FRIDAY, 10), id=old_id))
+    store.writes.clear()
+    store.crash_at, store.after = write, after
+    new = target(at=eastern(FRIDAY, 16, 1), id=new_id)
+    decide = Mock(side_effect=lambda output: output.write_bytes(new))
+    output = FINDER.get_target_file(tmp_path)
+    active = FINDER.get_rebalance_path(True)
+    missed = FINDER.get_rebalance_path(True, old_id)
+    receipt = FINDER.get_rebalance_path(True, new_id)
+    done = FINDER.get_decision_path(new_id)
+    keys = [path, done, missed, active, active, active, active, receipt]
+
+    with pytest.raises(InterruptedError, match="Killed at write"):
+        Rebalance(store, http.exchange).run(output, decide)
+    assert store.writes == keys[:write]
+
+    with (
+        pytest.raises(ValueError, match="replaced before it was traded")
+        if write < 3 or (write == 3 and not after)
+        else nullcontext()
+    ):
+        Rebalance(store, http.exchange).run(output, decide)
+    Rebalance(store, http.exchange).run(output, decide)
+    allocation = Target.parse(new)
+    assert http.post_ids == [
+        _client_id(allocation, "AAA", C.SELL),
+        _client_id(allocation, "BBB", C.BUY),
+    ]
+    assert json.loads(store.objects[missed]) == {"replaced": True}
+    assert set(keys) == store.objects.keys()
+    assert decide.call_count == (2 if write == 1 or (write == 2 and not after) else 1)
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["before", "after"])
+def test_restart_at_expired_receipt(
+    tmp_path: Path, http: AlpacaAnswers, after: bool
+) -> None:
+    """A killed expiry write is safe to retry."""
+    store = CrashingBucket()
+    store.create_object(FINDER.get_decision_path(str(FRIDAY)), "{}")
+    store.write_object(
+        FINDER.get_target_path(), target(at=http.broker.now - timedelta(days=6))
+    )
+    store.crash_at, store.after = len(store.writes) + 1, after
+    output = FINDER.get_target_file(tmp_path)
+    decide = Mock()
+    with pytest.raises(InterruptedError, match="Killed at write"):
+        Rebalance(store, http.exchange).run(output, decide)
+    with pytest.raises(ValueError, match="expired") if not after else nullcontext():
+        Rebalance(store, http.exchange).run(output, decide)
+    Rebalance(store, http.exchange).run(output, decide)
+    assert not http.post_ids
+    assert json.loads(store.objects[FINDER.get_rebalance_path(True, "fake")])["expired"]
+    decide.assert_not_called()

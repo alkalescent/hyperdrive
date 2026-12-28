@@ -74,7 +74,11 @@ that the broker refuses or does not fill completely, and a buy that buying power
 leaves more than 1% of the account short. A failed catch-up still allows trading
 of the saved target, and a failed trade still allows the evening decision. The
 first error fails the run and any later errors are named in `private/logs/`.
-A target that is older than five days is left alone.
+A saved target that gets replaced before trading starts leaves a receipt and
+fails one run. A target that reaches five days of age without a trade receipt
+also fails one run once it passes that limit, even on a day the market is closed.
+This includes unfinished allocations. The receipt retires the target so later
+runs can continue.
 An asset named by the last target alone is sold if the account still holds it.
 An unrelated holding must be named by the new target before trading can proceed.
 

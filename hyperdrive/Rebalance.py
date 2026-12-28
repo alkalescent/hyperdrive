@@ -101,6 +101,7 @@ class Rebalance:
             except Exception as error:
                 failures.append(error)
 
+        attempt(lambda: self._retire_targets(started))
         if session is None or started < session[1]:
 
             def catch_up() -> None:
@@ -150,9 +151,12 @@ class Rebalance:
         decide(output)
         if output.is_symlink() or (output.exists() and not output.is_file()):
             raise ValueError("Decision output failed")
+        published = None
         if output.is_file():
             body = output.read_bytes()
             target = Target.parse(body)
+            if "replaces" in json.loads(body):
+                raise ValueError("Decision uses a reserved target field")
             if not target.fresh(self.exchange.market_clock()[0]):
                 raise ValueError("Decision target expired")
             path = self.finder.get_target_path()
@@ -162,35 +166,83 @@ class Rebalance:
             except ValueError:
                 saved = None
             if saved is None or target.time > saved.time:
+                if saved and previous:
+                    self._report_replacement(previous)
+                    if saved.id != target.id and self._receipt(saved.id) is None:
+                        state, pending = self._pending()
+                        if not (
+                            state
+                            and pending
+                            and pending.id == saved.id
+                            and state.get("started")
+                        ):
+                            # Publish the replacement and its evidence in one write.
+                            # Keep the decision's exact JSON weight numbers.
+                            body = (
+                                body.rstrip()[:-1]
+                                + b',"replaces":'
+                                + json.dumps(saved.id).encode()
+                                + b"}"
+                            )
                 self.store.write_object(path, body)
+                published = body
         self.store.create_object(done, json.dumps({"session": session}))
+        if published:
+            self._report_replacement(published)
 
-    def trade(self, now: datetime) -> None:
-        """Resume an unfinished allocation before accepting a newer target.
-
-        A target that was not traded in time is left alone. Any other reason not to
-        trade is an error.
-        """
+    def _pending(self) -> tuple[dict[str, Any] | None, Target | None]:
         raw = self.store.read_object(self.active, missing_ok=True)
         state = json.loads(raw) if raw else None
-        pending = Target.parse(state["target"]) if state else None
-        if state and pending and not self._receipt(pending):
-            if not pending.fresh(now):
-                self.store.create_object(
-                    self.finder.get_rebalance_path(self.exchange.paper, pending.id),
-                    json.dumps(state | {"expired": True}),
-                )
-            elif state.get("started"):
+        return state, Target.parse(state["target"]) if state else None
+
+    def _retire_targets(self, now: datetime) -> None:
+        """Record missed allocations even if this run cannot trade."""
+        state, pending = self._pending()
+        if state and pending:
+            self._expire(pending, state, now)
+        body = self.store.read_object(self.finder.get_target_path(), missing_ok=True)
+        if body is not None:
+            try:
+                target = Target.parse(body)
+            except ValueError:
+                # Trading validates it; the next decision can replace it.
+                return
+            self._report_replacement(body)
+            self._expire(target, {"target": body.decode()}, now)
+
+    def _report_replacement(self, body: bytes) -> None:
+        missed = json.loads(body).get("replaces")
+        if isinstance(missed, str) and self._receipt(missed) is None:
+            path = self.finder.get_rebalance_path(self.exchange.paper, missed)
+            if self.store.create_object(path, '{"replaced": true}'):
+                raise ValueError("Target was replaced before it was traded")
+
+    def _expire(self, target: Target, state: dict[str, Any], now: datetime) -> None:
+        if (
+            now - target.time > timedelta(days=C.TARGET_MAX_AGE_DAYS)
+            and self._receipt(target.id) is None
+        ):
+            path = self.finder.get_rebalance_path(self.exchange.paper, target.id)
+            if self.store.create_object(path, json.dumps(state | {"expired": True})):
+                raise ValueError("Target expired without a trade receipt")
+
+    def trade(self, now: datetime) -> None:
+        """Resume an unfinished allocation before accepting a newer target."""
+        state, pending = self._pending()
+        if state and pending and self._receipt(pending.id) is None:
+            self._expire(pending, state, now)
+            if pending.fresh(now) and state.get("started"):
                 self._apply(pending, state)
                 return
         body = self.store.read_object(self.finder.get_target_path(), missing_ok=True)
         if body is None:
             return
         target = Target.parse(body)
-        if (
-            not target.fresh(now)
-            or (pending and target.time <= pending.time and target.id != pending.id)
-            or self._receipt(target)
+        if self._receipt(target.id) is not None:
+            return
+        self._expire(target, {"target": body.decode()}, now)
+        if not target.fresh(now) or (
+            pending and target.time <= pending.time and target.id != pending.id
         ):
             return
         if pending and (omitted := pending.weights.keys() - target.weights.keys()):
@@ -203,8 +255,8 @@ class Rebalance:
                 target = Target.parse(body)
         self._apply(target, {"target": body.decode(), "legs": None, "orders": {}})
 
-    def _receipt(self, target: Target) -> bytes | None:
-        path = self.finder.get_rebalance_path(self.exchange.paper, target.id)
+    def _receipt(self, target_id: str) -> bytes | None:
+        path = self.finder.get_rebalance_path(self.exchange.paper, target_id)
         return self.store.read_object(path, missing_ok=True)
 
     def _holdings(self, target: Target) -> dict[str, TradeHolding]:
