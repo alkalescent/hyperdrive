@@ -107,8 +107,8 @@ jobs:
           RENOVATE_APP_PRIVATE_KEY: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_PRIVATE_KEY || '' }}
         run: ${{ env.PRIVATE == 'true' && 'exec .venv/bin/python scripts/run_private.py predict_signal' || 'uv run --frozen --no-dev python encrypted/predict_signal.py' }}
 
-      # Also after a failed prediction, whose alerts may be out by then. The script
-      # orders only when they are.
+      # Also after a failed prediction, which may have saved its signal by then. The
+      # script waits for the alerts ten minutes at most, then orders without them.
       - name: Execute order
         if: ${{ !cancelled() && steps.predict.outcome != 'skipped' }}
         env:

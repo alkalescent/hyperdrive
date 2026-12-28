@@ -768,6 +768,15 @@ class TestOrderSize:
 
         mock_binance_client.create_order.assert_not_called()
 
+    def test_binance_sells_a_small_amount_as_plain_text(
+        self, binance: Any, mock_binance_client: MagicMock
+    ) -> None:
+        """A float would go out as 8.9e-05, which Binance refuses for its characters."""
+        mock_binance_client.get_asset_balance.return_value = {"free": "0.00009"}
+        with patch.object(C, "BINANCE_FEE", 0.001):
+            order = binance.build_order("BTC", "USD", "sell")
+        assert order["quantity"] == "0.000089"
+
     def test_binance_minimum_goes_by_either_name(
         self, binance: Any, mock_binance_client: MagicMock
     ) -> None:

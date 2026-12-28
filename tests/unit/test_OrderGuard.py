@@ -12,6 +12,7 @@ import pytest
 from moto import mock_aws
 
 from hyperdrive import Constants as C
+from hyperdrive import OrderGuard as module
 from hyperdrive.OrderGuard import OrderGuard
 
 DATE = "2026-12-24"
@@ -35,6 +36,8 @@ class FakeExchange:
         self.before_size: Callable[[], Any] = lambda: None
         self.before_arrival: Callable[[], Any] = lambda: None
         self.before_answer: Callable[[], Any] = lambda: None
+        # Lookups that miss an order which the exchange already holds
+        self.unseen = 0
 
     def create_pair(self, base: str, quote: str) -> str:
         """Join the two currencies."""
@@ -59,6 +62,9 @@ class FakeExchange:
         """Look the order up."""
         order = self.orders.get(client_id)
         assert order is None or order["pair"] == pair
+        if order and self.unseen:
+            self.unseen -= 1
+            return None
         return order
 
 
@@ -80,6 +86,37 @@ def bucket(
         yield bucket
 
 
+class Clock:
+    """The time that OrderGuard reads, which moves only when it sleeps."""
+
+    def __init__(self) -> None:
+        """Start now, before any wait."""
+        self.now = datetime.now(UTC)
+        self.waits: list[float] = []
+        self.on_wait: Callable[[], Any] = lambda: None
+
+    def sleep(self, seconds: float) -> None:
+        """Move on without waiting."""
+        self.waits.append(seconds)
+        self.now += timedelta(seconds=seconds)
+        self.on_wait()
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    """Let tests wait for minutes in no time."""
+    clock = Clock()
+
+    class FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> Any:
+            return clock.now
+
+    monkeypatch.setattr(module, "sleep", clock.sleep)
+    monkeypatch.setattr(module, "datetime", FakeDatetime)
+    return clock
+
+
 @pytest.fixture
 def exchange() -> Any:
     """Create an exchange without orders."""
@@ -88,15 +125,16 @@ def exchange() -> Any:
 
 def alert_record(side: str = C.BUY, date: str = DATE, minutes: float = 1) -> str:
     """Write what the bucket holds some minutes after a signal's alerts."""
-    sent = datetime.now(UTC) - timedelta(minutes=minutes)
+    sent = module.datetime.now(UTC) - timedelta(minutes=minutes)
     return json.dumps(
         {"Date": date, "Signal": side, "Sent": f"{sent:%Y-%m-%dT%H:%M:%SZ}"}
     )
 
 
-def order(exchange: Any) -> dict[str, Any]:
-    """Do what a run does for a BUY signal, with a guard of its own."""
-    return OrderGuard().order_once(exchange, DATE, "BTC", "USD", C.BUY)
+def order(exchange: Any, minutes: float = 0) -> dict[str, Any]:
+    """Do what a run does for a BUY signal saved some minutes ago."""
+    saved = module.datetime.now(UTC) - timedelta(minutes=minutes)
+    return OrderGuard().order_once(exchange, DATE, "BTC", "USD", C.BUY, saved)
 
 
 class TestOrderGuard:
@@ -168,29 +206,78 @@ class TestOrderGuard:
         exchange.before_size = lambda: None
         assert order(exchange)["id"] == ID
 
-    @pytest.mark.parametrize(
-        ("record", "reason"),
-        [
-            (None, "are not out"),
-            ({"date": "2026-12-23"}, "are not out"),
-            ({"side": C.SELL}, "are not out"),
-            ({"minutes": 31}, "more than 30 minutes ago"),
-        ],
-        ids=["no record", "earlier signal", "other side", "late"],
-    )
-    def test_no_order_leaves_without_recent_alerts(
-        self, bucket: Any, exchange: Any, record: dict[str, Any] | None, reason: str
+    def test_order_waits_for_the_alerts(
+        self, bucket: Any, exchange: Any, clock: Clock
     ) -> None:
-        """Refuse, and leave the date to a run that sends the alerts."""
-        if record is not None:
+        """Order as soon as the alerts are out, within ten minutes of the signal."""
+
+        def send_alerts() -> None:
+            if len(clock.waits) == 2:
+                bucket.put_object(Key=ALERTS, Body=alert_record(minutes=0))
+
+        clock.on_wait = send_alerts
+        assert order(exchange)["id"] == ID
+        assert clock.waits == [C.ALERT_POLL_DELAY] * 2
+        assert exchange.sent == 1
+
+    @pytest.mark.parametrize(
+        "record",
+        [None, {"date": "2026-12-23"}, {"side": C.SELL}, "unreadable"],
+        ids=["no record", "earlier signal", "other side", "unreadable"],
+    )
+    def test_missing_alerts_never_block_the_order(
+        self, bucket: Any, exchange: Any, clock: Clock, record: Any
+    ) -> None:
+        """Wait ten minutes after the signal was saved at most, then order."""
+        if record == "unreadable":
+            bucket.put_object(Key=ALERTS, Body="{")
+        elif record is not None:
             bucket.put_object(Key=ALERTS, Body=alert_record(**record))
         # A copy on disk does not count.
         Path(ALERTS).parent.mkdir(parents=True)
         Path(ALERTS).write_text(alert_record())
 
-        with pytest.raises(RuntimeError, match=reason):
-            order(exchange)
-        assert exchange.sent == 0
+        assert order(exchange, minutes=2)["id"] == ID
+        assert sum(clock.waits) == C.ALERT_WAIT - 120
+        assert exchange.sent == 1
 
-        bucket.put_object(Key=ALERTS, Body=alert_record(minutes=29))
+    def test_late_run_orders_without_waiting(
+        self, bucket: Any, exchange: Any, clock: Clock
+    ) -> None:
+        """A run long after the signal orders at once, if no run has."""
+        assert order(exchange, minutes=23 * 60)["id"] == ID
+        assert not clock.waits and exchange.sent == 1
+
+    def test_run_after_the_order_does_not_wait(
+        self, bucket: Any, exchange: Any, clock: Clock
+    ) -> None:
+        """A repeat finds the order without waiting for alerts that never came."""
+        placed = order(exchange, minutes=20)
+        assert order(exchange) == placed
+        assert not clock.waits and exchange.sent == 1
+
+    def test_order_that_shows_late_is_found(
+        self, bucket: Any, exchange: Any, clock: Clock
+    ) -> None:
+        """Look again for an order whose answer was lost, and never send another."""
+        bucket.put_object(Key=ALERTS, Body=alert_record())
+        exchange.before_answer = MagicMock(side_effect=ConnectionError)
+        exchange.unseen = C.ORDER_LOOKUPS - 1
+
         assert order(exchange)["id"] == ID
+        assert clock.waits == [C.ORDER_LOOKUP_DELAY] * (C.ORDER_LOOKUPS - 1)
+        assert exchange.sent == 1
+        # The next run neither waits nor sends.
+        assert order(exchange)["id"] == ID and exchange.sent == 1
+
+    def test_failed_lookup_is_asked_again(
+        self, bucket: Any, exchange: Any, clock: Clock
+    ) -> None:
+        """A lookup that fails after a lost answer is not the last word."""
+        bucket.put_object(Key=ALERTS, Body=alert_record())
+        exchange.before_answer = MagicMock(side_effect=ConnectionError)
+        found = {"pair": "BTCUSD", "side": C.BUY, "id": ID}
+        exchange.find_order = MagicMock(side_effect=[ConnectionError(), found])
+
+        assert order(exchange)["id"] == ID
+        assert exchange.sent == 1

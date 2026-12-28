@@ -1,7 +1,8 @@
-"""One order for each signal, and none before its alerts are out."""
+"""One order for each signal, after its alerts or ten minutes, whichever is first."""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from time import sleep
 from typing import Any
 
 from . import Constants as C
@@ -12,7 +13,7 @@ from .Storage import Store
 
 
 class OrderGuard:
-    """Places a signal's order at most once, after the signal's alerts.
+    """Places a signal's order at most once, after its alerts or ALERT_WAIT.
 
     Attributes:
         finder: PathFinder instance for path operations.
@@ -26,26 +27,35 @@ class OrderGuard:
         self.reader = FileReader()
         self.store = Store()
 
-    def check_alerts(self, date: str, side: str) -> None:
-        """Stop unless a signal's alerts went out within MAX_ALERT_AGE.
+    def await_alerts(self, date: str, side: str, saved: datetime) -> bool:
+        """Wait for a signal's alerts, until ALERT_WAIT after the signal was saved.
+
+        A failed update never blocks an order, so this only waits and tells.
 
         Args:
             date: Date of the signal (YYYY-MM-DD).
             side: BUY or SELL.
+            saved: When the signal was saved, with its time zone.
 
-        Raises:
-            RuntimeError: If the alerts are not out, or went out too long ago.
+        Returns:
+            Whether the alerts are out.
         """
         path = self.finder.get_api_path("alerts")
-        # Downloaded each time, because a copy on disk can be of an earlier signal
-        found = self.store.key_exists(path, download=True)
-        record = self.reader.load_json(path) if found else {}
-        if (record.get("Date"), record.get("Signal")) != (date, side):
-            raise RuntimeError("The alerts for the last signal are not out")
-        age = datetime.now(UTC) - datetime.fromisoformat(record["Sent"])
-        if age.total_seconds() > C.MAX_ALERT_AGE:
-            minutes = C.MAX_ALERT_AGE // 60
-            raise RuntimeError(f"The alerts went out more than {minutes} minutes ago")
+        deadline = saved + timedelta(seconds=C.ALERT_WAIT)
+        while True:
+            try:
+                # Downloaded each time: a copy on disk can be of an earlier signal
+                found = self.store.key_exists(path, download=True)
+                record = self.reader.load_json(path) if found else {}
+                if (record.get("Date"), record.get("Signal")) == (date, side):
+                    return True
+            except Exception as error:
+                print(f"The alerts could not be read: {error}")
+            left = (deadline - datetime.now(UTC)).total_seconds()
+            if left <= 0:
+                print("The alerts for the last signal are not out. Ordering anyway.")
+                return False
+            sleep(min(C.ALERT_POLL_DELAY, left))
 
     def claim(self, date: str, side: str) -> None:
         """Record that this run places a signal's order.
@@ -64,7 +74,13 @@ class OrderGuard:
             raise RuntimeError(f"An earlier run took the order for {date}")
 
     def order_once(
-        self, exchange: Binance | Kraken, date: str, base: str, quote: str, side: str
+        self,
+        exchange: Binance | Kraken,
+        date: str,
+        base: str,
+        quote: str,
+        side: str,
+        saved: datetime,
     ) -> dict[str, Any]:
         """Place a signal's order, unless the exchange has it already.
 
@@ -74,6 +90,7 @@ class OrderGuard:
             base: Base currency.
             quote: Quote currency.
             side: BUY or SELL.
+            saved: When the signal was saved, with its time zone.
 
         Returns:
             The exchange's answer to the order, or what it finds of an earlier one.
@@ -83,16 +100,31 @@ class OrderGuard:
         """
         # Kraken takes up to 18 characters
         client_id = f"hd-{date}"
+        pair = exchange.create_pair(base, quote)
+        sent = False
         try:
-            self.check_alerts(date, side)
+            # A run that finds the order claimed has nothing to wait for
+            if not self.store.key_exists(self.finder.get_order_record_path(date)):
+                self.await_alerts(date, side, saved)
             order = exchange.build_order(base, quote, side, client_id=client_id)
-            # Recorded last, so a failed reading leaves the date to the next run
+            # Recorded last, so a failed reading leaves the date to the next run.
+            # The record alone keeps a second order out: both exchanges take an ID
+            # again once its order has closed.
             self.claim(date, side)
+            sent = True
             return exchange.place_order(order)
         except Exception:
-            # An earlier run may have placed it, or this one without an answer
-            placed = exchange.find_order(client_id, exchange.create_pair(base, quote))
-            if placed:
-                return placed
+            # An earlier run may have placed it, or this one without an answer.
+            # An order whose answer was lost can show at the exchange late.
+            for lookup in range(C.ORDER_LOOKUPS if sent else 1):
+                if lookup:
+                    sleep(C.ORDER_LOOKUP_DELAY)
+                try:
+                    placed = exchange.find_order(client_id, pair)
+                except Exception as error:
+                    print(f"Order {client_id} could not be looked up: {error}")
+                    continue
+                if placed:
+                    return placed
             print(f"The exchange has no order {client_id}")
             raise

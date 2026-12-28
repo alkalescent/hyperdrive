@@ -246,8 +246,14 @@ KRAKEN_TEST_SPEND = 0.005
 KRAKEN_POLL_DELAY = 3
 KRAKEN_ENDED_STATES = {"closed", "canceled", "expired"}
 KRAKEN_MAX_TRADE_IDS = 20  # in one QueryTrades request
-# Seconds after a signal's alerts in which its order may still leave
-MAX_ALERT_AGE = 1800
+# Seconds after the signal is saved that its order waits for the alerts at most.
+# A failed update never blocks an order.
+ALERT_WAIT = 600
+ALERT_POLL_DELAY = 30
+# Lookups for an order that this run sent without a clear answer. An exchange can
+# show such an order late: Binance.US calls a 5XX answer's execution status unknown.
+ORDER_LOOKUPS = 4
+ORDER_LOOKUP_DELAY = 15
 
 
 class PathFinder:
