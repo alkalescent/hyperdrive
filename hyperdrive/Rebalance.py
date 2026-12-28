@@ -4,7 +4,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from fractions import Fraction
 from hashlib import sha256
@@ -86,111 +86,198 @@ class Rebalance:
         self.active = self.finder.get_rebalance_path(exchange.paper)
 
     def run(self, output: Path, decide: Callable[[Path], None]) -> None:
-        """Use the current session, with a bounded wait near open or close."""
-        now, is_open, _ = self.exchange.market_clock()
-        day = now.astimezone(C.TZ).date()
+        """Catch up the last close, trade, then decide at today's close."""
+        started, _, _ = self.exchange.market_clock()
+        day = started.astimezone(C.TZ).date()
         session = self.exchange.market_session(day)
-        if session is None:
-            return
-        opening, close = session
         wait = timedelta(minutes=C.STRATEGY_WAIT_MINUTES)
-        if now < opening:
-            if opening - now > wait:
-                return
-            sleep((opening - now).total_seconds() + 1)
-            now, is_open, _ = self.exchange.market_clock()
-        failure = None
-        if is_open and opening <= now < close:
+        failures: list[Exception] = []
+
+        def attempt(phase: Callable[[], None]) -> None:
             try:
-                self.trade(now)
+                phase()
             except InterruptedError:
                 raise
             except Exception as error:
-                # The evening's decision is still made: it may replace a bad target
-                failure = error
-            now, is_open, _ = self.exchange.market_clock()
-        try:
-            self._decide(now, is_open, close, output, decide)
-        finally:
-            if failure:
-                raise failure
+                failures.append(error)
 
-    def _decide(
-        self,
-        now: datetime,
-        is_open: bool,
-        close: datetime,
-        output: Path,
-        decide: Callable[[Path], None],
-    ) -> None:
-        """Make the day's decision once, after a close that is near or past."""
-        day = close.astimezone(C.TZ).date()
-        wait = timedelta(minutes=C.STRATEGY_WAIT_MINUTES)
-        if now < close:
-            if close - now > wait:
-                return
-            sleep((close - now).total_seconds() + 1)
-            now, is_open, _ = self.exchange.market_clock()
-        if not is_open and now >= close and now.astimezone(C.TZ).date() == day:
-            done = self.finder.get_decision_path(day.isoformat())
-            if self.store.read_object(done, missing_ok=True) is None:
-                decide(output)
-                if output.is_symlink() or (output.exists() and not output.is_file()):
-                    raise ValueError("Decision output failed")
-                if output.is_file():
-                    body = output.read_bytes()
-                    target = Target.parse(body)
-                    if not target.fresh(self.exchange.market_clock()[0]):
-                        raise ValueError("Decision target expired")
-                    path = self.finder.get_target_path()
-                    previous = self.store.read_object(path, missing_ok=True)
+        attempt(lambda: self._retire_targets(started))
+        if session is None or started < session[1]:
+
+            def catch_up() -> None:
+                previous = day - timedelta(days=1)
+                while not self.exchange.market_session(previous):
+                    previous -= timedelta(days=1)
+                self._decide(previous, output, decide)
+
+            attempt(catch_up)
+
+        if session:
+            opening, close = session
+
+            def trade_session() -> None:
+                now, is_open, _ = self.exchange.market_clock()
+                if now < opening and opening - started <= wait:
+                    sleep((opening - now).total_seconds() + 1)
+                    now, is_open, _ = self.exchange.market_clock()
+                if is_open and opening <= now < close:
+                    self.trade(now)
+
+            def decide_at_close() -> None:
+                now, is_open, _ = self.exchange.market_clock()
+                if now < close and close - started <= wait:
+                    sleep((close - now).total_seconds() + 1)
+                    now, is_open, _ = self.exchange.market_clock()
+                if not is_open and now >= close:
+                    self._decide(day, output, decide)
+
+            if started < close:
+                attempt(trade_session)
+            attempt(decide_at_close)
+
+        if failures:
+            first, *later = failures
+            for error in later:
+                first.add_note(f"{type(error).__name__}: {error}")
+            raise first
+
+    def _decide(self, day: date, output: Path, decide: Callable[[Path], None]) -> None:
+        """Publish a complete decision for a session that has closed."""
+        session = day.isoformat()
+        done = self.finder.get_decision_path(session)
+        if self.store.read_object(done, missing_ok=True) is not None:
+            return
+        output.unlink(missing_ok=True)
+        decide(output)
+        if output.is_symlink() or (output.exists() and not output.is_file()):
+            raise ValueError("Decision output failed")
+        published = None
+        receipt_error = None
+        if output.is_file():
+            body = output.read_bytes()
+            target = Target.parse(body)
+            if "replaces" in json.loads(body):
+                raise ValueError("Decision uses a reserved target field")
+            if not target.fresh(self.exchange.market_clock()[0]):
+                raise ValueError("Decision target expired")
+            path = self.finder.get_target_path()
+            previous = self.store.read_object(path, missing_ok=True)
+            try:
+                saved = Target.parse(previous) if previous is not None else None
+            except ValueError:
+                saved = None
+            if saved is None or target.time > saved.time:
+                if saved and previous:
+                    candidates = self._replacement_ids(previous)
+                    if saved.id != target.id:
+                        candidates.append(saved.id)
                     try:
-                        saved = Target.parse(previous) if previous is not None else None
-                    except ValueError:
-                        saved = None
-                    if saved is None or target.time > saved.time:
-                        self.store.write_object(path, body)
-                self.store.create_object(done, "{}")
+                        candidates = [
+                            candidate
+                            for candidate in candidates
+                            if self._receipt(candidate) is None
+                        ]
+                    except InterruptedError:
+                        raise
+                    except Exception as error:
+                        # Preserve the evidence and finish publishing before failing.
+                        receipt_error = error
+                    if candidates:
+                        # Keep the decision's exact JSON weight numbers.
+                        body = (
+                            body.rstrip()[:-1]
+                            + b',"replaces":'
+                            + json.dumps(candidates).encode()
+                            + b"}"
+                        )
+                self.store.write_object(path, body)
+                published = body
+        self.store.create_object(done, json.dumps({"session": session}))
+        if receipt_error:
+            raise receipt_error
+        if published:
+            self._report_replacements(published)
 
-    def trade(self, now: datetime) -> None:
-        """Resume an unfinished allocation before accepting a newer target.
-
-        A target that was not traded in time is left alone. Any other reason not to
-        trade is an error.
-        """
+    def _pending(self) -> tuple[dict[str, Any] | None, Target | None]:
         raw = self.store.read_object(self.active, missing_ok=True)
         state = json.loads(raw) if raw else None
-        pending = Target.parse(state["target"]) if state else None
-        if state and pending and not self._receipt(pending):
-            if not pending.fresh(now):
-                self.store.create_object(
-                    self.finder.get_rebalance_path(self.exchange.paper, pending.id),
-                    json.dumps(state | {"expired": True}),
-                )
-            elif state.get("started"):
+        return state, Target.parse(state["target"]) if state else None
+
+    def _retire_targets(self, now: datetime) -> None:
+        """Record missed allocations even if this run cannot trade."""
+        state, pending = self._pending()
+        if state and pending:
+            self._expire(pending, state, now)
+        body = self.store.read_object(self.finder.get_target_path(), missing_ok=True)
+        if body is not None:
+            try:
+                target = Target.parse(body)
+            except ValueError:
+                # Trading validates it; the next decision can replace it.
+                return
+            self._report_replacements(body)
+            self._expire(target, {"target": body.decode()}, now)
+
+    @staticmethod
+    def _replacement_ids(body: bytes) -> list[str]:
+        candidates = json.loads(body).get("replaces", [])
+        return (
+            [item for item in candidates if isinstance(item, str)]
+            if isinstance(candidates, list)
+            else []
+        )
+
+    def _report_replacements(self, body: bytes) -> None:
+        for missed in self._replacement_ids(body):
+            if self._receipt(missed) is not None:
+                continue
+            state, pending = self._pending()
+            if state and pending and pending.id == missed and state.get("started"):
+                continue
+            path = self.finder.get_rebalance_path(self.exchange.paper, missed)
+            if self.store.create_object(path, '{"replaced": true}'):
+                raise ValueError("Target was replaced before it was traded")
+
+    def _expire(self, target: Target, state: dict[str, Any], now: datetime) -> None:
+        if (
+            now - target.time > timedelta(days=C.TARGET_MAX_AGE_DAYS)
+            and self._receipt(target.id) is None
+        ):
+            path = self.finder.get_rebalance_path(self.exchange.paper, target.id)
+            if self.store.create_object(path, json.dumps(state | {"expired": True})):
+                raise ValueError("Target expired without a trade receipt")
+
+    def trade(self, now: datetime) -> None:
+        """Resume an unfinished allocation before accepting a newer target."""
+        state, pending = self._pending()
+        if state and pending and self._receipt(pending.id) is None:
+            self._expire(pending, state, now)
+            if pending.fresh(now) and state.get("started"):
                 self._apply(pending, state)
                 return
         body = self.store.read_object(self.finder.get_target_path(), missing_ok=True)
         if body is None:
             return
         target = Target.parse(body)
-        if (
-            not target.fresh(now)
-            or (pending and target.time <= pending.time and target.id != pending.id)
-            or self._receipt(target)
+        if self._receipt(target.id) is not None:
+            return
+        self._expire(target, {"target": body.decode()}, now)
+        if not target.fresh(now) or (
+            pending and target.time <= pending.time and target.id != pending.id
         ):
             return
-        if pending and pending.weights.keys() - target.weights.keys():
-            # Bought for the last target after this one was decided, so it is sold
-            data = json.loads(body)
-            named = dict.fromkeys(pending.weights, 0)
-            data[C.TARGET_WEIGHTS] = named | data[C.TARGET_WEIGHTS]
-            body = json.dumps(data).encode()
-            target = Target.parse(body)
+        if pending and (omitted := pending.weights.keys() - target.weights.keys()):
+            # Carry over assets bought for the last target and still held today.
+            held = omitted & self.exchange.get_trade_holdings().keys()
+            if held:
+                data = json.loads(body)
+                data[C.TARGET_WEIGHTS] = dict.fromkeys(held, 0) | data[C.TARGET_WEIGHTS]
+                body = json.dumps(data).encode()
+                target = Target.parse(body)
         self._apply(target, {"target": body.decode(), "legs": None, "orders": {}})
 
-    def _receipt(self, target: Target) -> bytes | None:
-        path = self.finder.get_rebalance_path(self.exchange.paper, target.id)
+    def _receipt(self, target_id: str) -> bytes | None:
+        path = self.finder.get_rebalance_path(self.exchange.paper, target_id)
         return self.store.read_object(path, missing_ok=True)
 
     def _holdings(self, target: Target) -> dict[str, TradeHolding]:

@@ -38,7 +38,7 @@ def test_runs_never_overlap(name: str) -> None:
     assert concurrency["cancel-in-progress"] is False
 
 
-@pytest.mark.parametrize("name", ["predict", "release"])
+@pytest.mark.parametrize("name", ["predict", "rebalance", "release"])
 def test_every_waiting_run_is_kept(name: str) -> None:
     """By default a newer run replaces the waiting one.
 
@@ -46,6 +46,16 @@ def test_every_waiting_run_is_kept(name: str) -> None:
     that a person started.
     """
     assert WORKFLOWS[name]["concurrency"]["queue"] == "max"
+
+
+def test_rebalance_runs_hourly_across_utc_midnight() -> None:
+    """Include the Eastern weekday evening in both daylight and standard time."""
+    workflow = WORKFLOWS["rebalance"]
+    assert [entry["cron"] for entry in workflow[True]["schedule"]] == [
+        *(f"19 {hour} * * 1-5" for hour in range(11, 24)),
+        *(f"19 {hour} * * 2-6" for hour in range(4)),
+    ]
+    assert workflow["jobs"]["build"]["timeout-minutes"] == 240
 
 
 def longest_wait() -> timedelta:

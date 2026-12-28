@@ -40,7 +40,11 @@ its failure stops neither.
 
 ## Rebalance
 
-After the market's close, `rebalance` runs `runtime/decide.py` once per session.
+After the market's close, `rebalance` runs `runtime/decide.py` for that session.
+If that decision is missing, the next run before the following close makes it,
+even on a weekend, a holiday or during trading hours. It makes up only the latest
+completed session. The completion object records the Eastern session date.
+
 The script may write a target to the path in `TARGET_FILE`:
 
 ```json
@@ -51,10 +55,13 @@ The script may write a target to the path in `TARGET_FILE`:
 }
 ```
 
-A new `id` is a new allocation, `time` is in UTC, and the weights add up to at
-most 1. What they leave stays in cash. Every asset the account holds must be
-named, at 0 if it is to be sold. A target is used while it is at most five days
-old, and only once.
+Use the decision's Eastern session date as the `id` and a UTC `time`. A failed
+run can call the script again for the same session. Keep the same `time` when
+returning the same allocation and emit a target only while it can still trade.
+The weights add up to at most 1. What they leave stays in cash. Every holding
+must be covered, including one carried over from the previous allocation at
+zero. A target is used while it is at most five days old, and only once.
+The runner reserves the `replaces` field for tracking missed allocations.
 
 A run while the market is open brings the account to the latest target. It sells
 first, waits up to a minute for the proceeds, buys with the cash that is there, and
@@ -65,12 +72,22 @@ the account.
 
 A target that is wrong or does not fit the account fails the run. So does an order
 that the broker refuses or does not fill completely, and a buy that buying power
-leaves more than 1% of the account short. The evening's decision is still made. The
-reason is in `private/logs/`. A target that is older than five days is left alone.
-An asset that only the last target named is sold.
+leaves more than 1% of the account short. A failed catch-up still allows trading
+of the saved target, and a failed trade still allows the evening decision. The
+first error fails the run and any later errors are named in `private/logs/`.
+A saved target that gets replaced before trading starts leaves a receipt and
+fails one run. A target older than five days that lacks a trade receipt also
+fails one run, even when the market is closed. This includes unfinished
+allocations. The receipt retires the target so later runs can continue. If the
+trade journal is unreadable, the decision can still publish and the runner can
+check the displaced target again when the journal is readable.
+An asset named by the last target alone is sold if the account still holds it.
+An unrelated holding must be named by the new target before trading can proceed.
 
-The runs start several times a day, because GitHub starts them late. One that
-begins up to 90 minutes before the opening or the closing bell waits for it.
+The schedule plans hourly starts from 11:19 UTC through 03:19 UTC on the same
+Eastern weekday. GitHub serializes runs. A run can wait up to 90 minutes plus
+one second for the bell near its actual start. Later runs read the current clock
+and saved records when they leave the queue. Each job has a 240-minute limit.
 
 It trades Alpaca's paper account (`ALPACA_PAPER`, `ALPACA_PAPER_SECRET`). A live
 account needs the variable `REBALANCE_LIVE` set to `true` and keys of its own
