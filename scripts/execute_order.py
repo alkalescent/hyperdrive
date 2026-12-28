@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import pandas as pd
 
 from hyperdrive import Constants as C
@@ -6,6 +8,9 @@ from hyperdrive.Exchange import Binance, Kraken
 from hyperdrive.OrderGuard import OrderGuard
 
 test = C.TEST or C.DEV
+# This step follows the prediction that saved the signal (a run that finds it saved
+# skips both), so its start stands for the time the signal was saved.
+saved = datetime.now(UTC)
 
 md = MarketData()
 md.provider = "polygon"
@@ -19,8 +24,8 @@ last_two_signals = signals_df[C.SIG].tail(2).to_numpy()
 num_unique_signals = len(set(last_two_signals))
 signal = last_two_signals[-1]
 should_order = num_unique_signals > 1
-# Read before switching trading on: OrderGuard lets an order leave only when the
-# bucket holds the alert record of the last signal. Without it the run fails.
+# Read before switching trading on: OrderGuard waits for the alerts of the last
+# signal, ten minutes after it was saved at most, and then orders without them.
 should_order = False  # disable trading
 
 if should_order:
@@ -29,14 +34,15 @@ if should_order:
     guard = OrderGuard()
     if C.PREF_EXCHANGE == C.BINANCE:
         # Built here rather than up top because the Binance client pings on
-        # construction, and that call is refused from the regions CI runs in.
+        # construction. Binance.US answers GitHub's machines (all eight asked on
+        # 2026-12-28), but the test network, Binance.com's, refuses them with a 451.
         bn = Binance(testnet=test)
         base = "BTC"
         quote = "USDT" if test else "USD"
         if test:
             order = bn.order(base, quote, side, C.BINANCE_TEST_SPEND, test)
         else:
-            order = guard.order_once(bn, date, base, quote, side)
+            order = guard.order_once(bn, date, base, quote, side, saved)
         order["exchange"] = C.BINANCE
     else:
         kr = Kraken(test=test)
@@ -46,7 +52,7 @@ if should_order:
             side = kr.get_test_side(base, quote)
             order = kr.order(base, quote, side, C.KRAKEN_TEST_SPEND, test)
         else:
-            placed = guard.order_once(kr, date, base, quote, side)
+            placed = guard.order_once(kr, date, base, quote, side, saved)
             order = kr.await_order(placed["txid"][0])
         order["exchange"] = C.KRAKEN
 

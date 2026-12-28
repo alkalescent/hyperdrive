@@ -17,7 +17,6 @@ from typing import Any
 import requests
 from binance import Client
 from binance.exceptions import BinanceAPIException
-from binance.helpers import round_step_size
 from dotenv import find_dotenv, load_dotenv
 
 from . import Constants as C
@@ -1250,7 +1249,7 @@ class Binance(CEX):
             quantity_label = "quantity"
             if "LOT_SIZE" not in filters:
                 raise ValueError(f"Symbol info for {pair} has no LOT_SIZE filter")
-            step_size = float(filters["LOT_SIZE"]["stepSize"])
+            step_size = Decimal(filters["LOT_SIZE"]["stepSize"])
             minimum = filters["LOT_SIZE"].get("minQty", 0)
         elif side == C.BUY:
             side = self.client.SIDE_BUY
@@ -1270,7 +1269,9 @@ class Binance(CEX):
         if side == C.BUY:
             quantity = self.round_down(amount, precision)
         else:
-            quantity = round_step_size(amount, step_size)
+            # As text: a float such as 8.9e-05 is refused for its characters
+            steps = Decimal(str(amount)) // step_size
+            quantity = f"{(steps * step_size).normalize():f}"
         self.check_size(pair, quantity, minimum)
 
         params[quantity_label] = quantity
