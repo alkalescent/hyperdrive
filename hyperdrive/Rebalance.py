@@ -193,13 +193,14 @@ class Rebalance:
             or self._receipt(target)
         ):
             return
-        if pending and pending.weights.keys() - target.weights.keys():
-            # Bought for the last target after this one was decided, so it is sold
-            data = json.loads(body)
-            named = dict.fromkeys(pending.weights, 0)
-            data[C.TARGET_WEIGHTS] = named | data[C.TARGET_WEIGHTS]
-            body = json.dumps(data).encode()
-            target = Target.parse(body)
+        if pending and (omitted := pending.weights.keys() - target.weights.keys()):
+            # Carry over assets bought for the last target and still held today.
+            held = omitted & self.exchange.get_trade_holdings().keys()
+            if held:
+                data = json.loads(body)
+                data[C.TARGET_WEIGHTS] = dict.fromkeys(held, 0) | data[C.TARGET_WEIGHTS]
+                body = json.dumps(data).encode()
+                target = Target.parse(body)
         self._apply(target, {"target": body.decode(), "legs": None, "orders": {}})
 
     def _receipt(self, target: Target) -> bytes | None:

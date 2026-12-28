@@ -75,7 +75,8 @@ leaves more than 1% of the account short. A failed catch-up still allows trading
 of the saved target, and a failed trade still allows the evening decision. The
 first error fails the run and any later errors are named in `private/logs/`.
 A target that is older than five days is left alone.
-An asset that only the last target named is sold.
+An asset named by the last target alone is sold if the account still holds it.
+An unrelated holding must be named by the new target before trading can proceed.
 
 The runs start several times a day, because GitHub starts them late. One that
 begins up to 90 minutes before the opening or the closing bell waits for it.

@@ -1,7 +1,7 @@
 import json
 import sys
 from contextlib import nullcontext
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -727,7 +727,10 @@ class AlpacaAnswers:
     @staticmethod
     def order_body(order: TradeOrder) -> dict[str, Any]:
         """Encode the broker order in the API's vocabulary."""
-        return asdict(order) | {
+        return {
+            "id": order.id,
+            "client_order_id": order.client_id,
+            "status": order.status,
             "filled_qty": str(order.filled_quantity),
             "filled_avg_price": str(order.filled_price) if order.filled_price else None,
         }
@@ -814,4 +817,31 @@ def test_failed_catch_up_keeps_trading_and_reports_first_error(
             for note in getattr(failure.value, "__notes__", [])
         )
         is trade_fails
+    )
+
+
+@pytest.mark.parametrize("unrelated", [False, True])
+def test_carry_only_held_assets_after_merger(
+    http: AlpacaAnswers, unrelated: bool
+) -> None:
+    """Skip inactive names that disappeared and reject an unrecognized holding."""
+    store = Bucket()
+    active = FINDER.get_rebalance_path(True)
+    previous = target('{"OLD":0.5,"AAA":0.5}', at=eastern(FRIDAY, 10), id="previous")
+    store.write_object(active, json.dumps({"target": previous.decode()}))
+    store.create_object(FINDER.get_rebalance_path(True, "previous"), "{}")
+    store.write_object(
+        FINDER.get_target_path(), target('{"BBB":0.8}', at=eastern(FRIDAY, 16))
+    )
+    http.inactive.add("OLD")
+    if unrelated:
+        http.broker.positions["OTHER"] = TradeHolding(D(1), D(1), D(1))
+    with (
+        pytest.raises(ValueError, match="omits an existing holding")
+        if unrelated
+        else nullcontext()
+    ):
+        Rebalance(store, http.exchange).trade(http.broker.now)
+    assert [order[:2] for order in http.broker.sent] == (
+        [] if unrelated else [("AAA", C.SELL), ("BBB", C.BUY)]
     )
