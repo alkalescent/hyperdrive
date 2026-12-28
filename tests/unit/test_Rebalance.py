@@ -1,16 +1,18 @@
 import json
 import sys
 from contextlib import nullcontext
-from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from dataclasses import asdict, replace
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
 from hyperdrive import Constants as C
+from hyperdrive import Exchange
 from hyperdrive import Rebalance as module
 from hyperdrive.Exchange import (
     AlpacaEx,
@@ -80,7 +82,11 @@ class Broker(AlpacaEx):
         self.ask = D(30)
         self.price = self.ask
         self.market_session = Mock(
-            side_effect=lambda _: None if self.holiday else self.session
+            side_effect=lambda day: (
+                None
+                if self.holiday and day == self.now.astimezone(C.TZ).date()
+                else self.session
+            )
         )
         self.get_trade_asset = Mock(side_effect=self.asset)
         self.get_trade_balance = Mock(
@@ -208,6 +214,7 @@ def test_decide_after_a_failed_trade(
 ) -> None:
     """A bad target or state fails the run, after the evening's decision is saved."""
     store, broker = Bucket(), Broker()
+    store.create_object(FINDER.get_decision_path("2026-11-26"), "{}")
     store.write_object(path, target()[:-2])
     broker.now = broker.session[1] - timedelta(minutes=2)
 
@@ -309,6 +316,7 @@ def test_order_boundary(condition: str) -> None:
 def test_schedule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     """Use the broker calendar, wait near a bell and publish only complete output."""
     store, broker = Bucket(), Broker()
+    store.create_object(FINDER.get_decision_path("2026-11-26"), "{}")
     if case == "wait open":
         broker.now = broker.session[0] - timedelta(minutes=30)
         store.write_object(FINDER.get_target_path(), target(at=broker.now))
@@ -358,6 +366,7 @@ def test_entrypoint(monkeypatch: pytest.MonkeyPatch, live: str) -> None:
     from hyperdrive import Exchange, PrivateRun, Storage
 
     store, broker = Bucket(), Broker()
+    store.create_object(FINDER.get_decision_path("2026-11-26"), "{}")
     monkeypatch.setattr(C, "TEST", False)
     monkeypatch.setattr(Storage, "Store", lambda: store)
     monkeypatch.setattr(sys, "argv", ["fixture", "rebalance"])
@@ -433,6 +442,7 @@ def test_refused_order_holds_back_no_later_target(status: int) -> None:
 def test_broker_failure_is_resumed(tmp_path: Path, status: int) -> None:
     """A failure that says nothing on the order leaves it to the next run."""
     store, broker = Bucket(), Broker()
+    store.create_object(FINDER.get_decision_path("2026-11-26"), "{}")
     store.write_object(FINDER.get_target_path(), target())
     broker.refused = {"BBB": status}
     broker.now = broker.session[1] - timedelta(minutes=30)
@@ -564,3 +574,244 @@ def test_failure_leaves_its_reason_in_the_bucket(
     path = path.replace("\\", "/")
     assert path.startswith("private/logs/20") and path.endswith("Z-rebalance.log")
     assert b"internal error" in body
+
+
+FRIDAY = date(2027, 3, 12)
+MONDAY = date(2027, 3, 15)
+TUESDAY = date(2027, 3, 16)
+
+
+def eastern(day: date, hour: int, minute: int = 0) -> datetime:
+    """Return the UTC instant for the supplied Eastern market time."""
+    return C.TZ.localize(datetime.combine(day, time(hour, minute))).astimezone(UTC)
+
+
+class AlpacaAnswers:
+    """Script the HTTP boundary while keeping the AlpacaEx adapter in use."""
+
+    def __init__(self, patch: pytest.MonkeyPatch) -> None:
+        """Use the same paper account across serialized runs."""
+        self.broker = Broker()
+        self.broker.price = D(20)
+        self.sessions = {
+            day: (eastern(day, 9, 30), eastern(day, close))
+            for day, close in [
+                (FRIDAY - timedelta(days=1), 16),
+                (FRIDAY, 16),
+                (TUESDAY, 13),
+            ]
+        }
+        self.inactive: set[str] = set()
+        self.post_ids: list[str] = []
+        patch.setattr(Exchange.requests, "request", self.answer)
+        patch.setattr(module, "sleep", self.advance)
+        patch.setenv("ALPACA_PAPER", "fixture")
+        patch.setenv("ALPACA_PAPER_SECRET", "fixture")
+        self.exchange = AlpacaEx(paper=True)
+        self.move(TUESDAY, 10)
+
+    def move(self, day: date, hour: int, minute: int = 0) -> None:
+        """Set the market clock."""
+        self.broker.now = eastern(day, hour, minute)
+
+    def advance(self, seconds: float) -> None:
+        """Pass time at a bell without sleeping."""
+        self.broker.now += timedelta(seconds=seconds)
+
+    def answer(self, method: str, url: str, **kwargs: Any) -> Mock:
+        """Answer requests or fail the test on an unexpected route."""
+        route = urlparse(url)
+        query = parse_qs(route.query)
+        path = route.path.removeprefix("/v2/")
+        broker = self.broker
+        status = 200
+        if path == "clock":
+            session = self.sessions.get(broker.now.astimezone(C.TZ).date())
+            body = {
+                "timestamp": broker.now.isoformat(),
+                "is_open": bool(session and session[0] <= broker.now < session[1]),
+                "next_close": next(
+                    close for _, close in self.sessions.values() if broker.now < close
+                ).isoformat()
+                if broker.now < self.sessions[TUESDAY][1]
+                else eastern(TUESDAY + timedelta(days=1), 16).isoformat(),
+            }
+        elif path == "calendar":
+            session = self.sessions.get(date.fromisoformat(query["start"][0]))
+            body = (
+                [
+                    dict(
+                        zip(
+                            ("open", "close"),
+                            [
+                                bell.astimezone(C.TZ).strftime("%H:%M")
+                                for bell in session
+                            ],
+                            strict=True,
+                        )
+                    )
+                ]
+                if session
+                else []
+            )
+        elif path == "positions":
+            body = [
+                {
+                    "symbol": symbol,
+                    "asset_class": "us_equity",
+                    "side": "long",
+                    "qty": str(holding.quantity),
+                    "qty_available": str(holding.available),
+                    "market_value": str(holding.value),
+                }
+                for symbol, holding in broker.positions.items()
+            ]
+        elif path == "account":
+            cash = str(broker.cash)
+            body = {
+                "equity": "100",
+                "cash": cash,
+                "buying_power": cash,
+                "trading_blocked": False,
+                "account_blocked": False,
+            }
+        elif path.startswith("assets/"):
+            symbol = path.split("/")[1]
+            body = {
+                "class": "us_equity",
+                "status": "active",
+                "tradable": symbol not in self.inactive,
+                "fractionable": True,
+            }
+        elif path == "orders:by_client_order_id":
+            order = broker.orders.get(query["client_order_id"][0])
+            if order is None:
+                status, body = 404, {}
+            else:
+                body = self.order_body(order)
+        elif path == "orders" and method == "GET":
+            body = []
+        elif path == "orders" and method == "POST":
+            order = kwargs["json"]
+            cid = order["client_order_id"]
+            self.post_ids.append(cid)
+            try:
+                body = self.order_body(
+                    broker.submit_trade(
+                        order["symbol"],
+                        {"buy": C.BUY, "sell": C.SELL}[order["side"]],
+                        cid,
+                        **{
+                            key: D(order[field])
+                            for key, field in [
+                                ("amount", "notional"),
+                                ("quantity", "qty"),
+                            ]
+                            if field in order
+                        },
+                    )
+                )
+            except AlpacaRequestError as error:
+                status, body = error.status, {}
+        else:
+            raise AssertionError(f"Unexpected request: {method} {path}")
+        return Mock(
+            ok=status == 200,
+            status_code=status,
+            json=Mock(return_value=body),
+            content=b"fixture",
+            headers={},
+            text="scripted answer",
+        )
+
+    @staticmethod
+    def order_body(order: TradeOrder) -> dict[str, Any]:
+        """Encode the broker order in the API's vocabulary."""
+        return asdict(order) | {
+            "filled_qty": str(order.filled_quantity),
+            "filled_avg_price": str(order.filled_price) if order.filled_price else None,
+        }
+
+
+@pytest.fixture
+def http(monkeypatch: pytest.MonkeyPatch) -> AlpacaAnswers:
+    """Use scripted requests and a controllable calendar."""
+    return AlpacaAnswers(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("day", "hour", "minute", "trades"),
+    [
+        (FRIDAY + timedelta(days=1), 12, 0, False),
+        (MONDAY, 10, 0, False),
+        (TUESDAY, 6, 0, False),
+        (TUESDAY, 8, 0, True),
+        (TUESDAY, 10, 0, True),
+    ],
+    ids=["weekend", "holiday", "far-before-open", "wait-open", "during-session"],
+)
+def test_catch_up_latest_close(
+    tmp_path: Path, http: AlpacaAnswers, day: date, hour: int, minute: int, trades: bool
+) -> None:
+    """Decide only the latest completed session and do so before its orders."""
+    store = Bucket()
+    http.move(day, hour, minute)
+    before = http.broker.now
+    runner = Rebalance(store, http.exchange)
+
+    def publish(path: Path) -> None:
+        assert not http.post_ids
+        assert http.broker.now == before
+        path.write_bytes(target(at=eastern(FRIDAY, 16, 1), id=str(FRIDAY)))
+
+    decide = Mock(side_effect=publish)
+    output = FINDER.get_target_file(tmp_path)
+    runner.run(output, decide)
+    runner.run(output, decide)
+    decide.assert_called_once()
+    days = [
+        key
+        for key in store.objects
+        if key.startswith(FINDER.get_decision_path("")[:-5])
+    ]
+    assert days == [FINDER.get_decision_path(str(FRIDAY))]
+    assert json.loads(store.objects[days[0]]) == {"session": str(FRIDAY)}
+    assert len(http.post_ids) == (2 if trades else 0)
+
+
+@pytest.mark.parametrize("trade_fails", [False, True])
+def test_failed_catch_up_keeps_trading_and_reports_first_error(
+    tmp_path: Path, http: AlpacaAnswers, trade_fails: bool
+) -> None:
+    """Save the evening decision even when both earlier phases fail."""
+    store = Bucket()
+    http.move(TUESDAY, 12, 55)
+    old_id = str(FRIDAY - timedelta(days=1))
+    store.write_object(
+        FINDER.get_target_path(), target(at=eastern(FRIDAY, 8), id=old_id)
+    )
+    http.broker.refused = {"BBB": 500} if trade_fails else {}
+    calls: list[datetime] = []
+
+    def decide(path: Path) -> None:
+        calls.append(http.broker.now)
+        if len(calls) == 1:
+            path.write_bytes(b"incomplete")
+            raise ValueError("Late decision failed")
+        assert not path.exists()
+
+    with pytest.raises(ValueError, match="Late decision failed") as failure:
+        Rebalance(store, http.exchange).run(FINDER.get_target_file(tmp_path), decide)
+    assert len(calls) == 2 and len(http.post_ids) == 2
+    assert store.read_object(FINDER.get_decision_path(str(TUESDAY)))
+    assert (
+        store.read_object(FINDER.get_rebalance_path(True, old_id), missing_ok=True)
+        is not None
+    ) is not trade_fails
+    assert (
+        any(
+            "AlpacaRequestError" in note
+            for note in getattr(failure.value, "__notes__", [])
+        )
+        is trade_fails
+    )

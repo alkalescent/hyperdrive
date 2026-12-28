@@ -4,7 +4,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from fractions import Fraction
 from hashlib import sha256
@@ -86,71 +86,84 @@ class Rebalance:
         self.active = self.finder.get_rebalance_path(exchange.paper)
 
     def run(self, output: Path, decide: Callable[[Path], None]) -> None:
-        """Use the current session, with a bounded wait near open or close."""
-        now, is_open, _ = self.exchange.market_clock()
-        day = now.astimezone(C.TZ).date()
+        """Catch up the last close, trade, then decide at today's close."""
+        started, _, _ = self.exchange.market_clock()
+        day = started.astimezone(C.TZ).date()
         session = self.exchange.market_session(day)
-        if session is None:
-            return
-        opening, close = session
         wait = timedelta(minutes=C.STRATEGY_WAIT_MINUTES)
-        if now < opening:
-            if opening - now > wait:
-                return
-            sleep((opening - now).total_seconds() + 1)
-            now, is_open, _ = self.exchange.market_clock()
-        failure = None
-        if is_open and opening <= now < close:
+        failures: list[Exception] = []
+
+        def attempt(phase: Callable[[], None]) -> None:
             try:
-                self.trade(now)
+                phase()
             except InterruptedError:
                 raise
             except Exception as error:
-                # The evening's decision is still made: it may replace a bad target
-                failure = error
-            now, is_open, _ = self.exchange.market_clock()
-        try:
-            self._decide(now, is_open, close, output, decide)
-        finally:
-            if failure:
-                raise failure
+                failures.append(error)
 
-    def _decide(
-        self,
-        now: datetime,
-        is_open: bool,
-        close: datetime,
-        output: Path,
-        decide: Callable[[Path], None],
-    ) -> None:
-        """Make the day's decision once, after a close that is near or past."""
-        day = close.astimezone(C.TZ).date()
-        wait = timedelta(minutes=C.STRATEGY_WAIT_MINUTES)
-        if now < close:
-            if close - now > wait:
-                return
-            sleep((close - now).total_seconds() + 1)
-            now, is_open, _ = self.exchange.market_clock()
-        if not is_open and now >= close and now.astimezone(C.TZ).date() == day:
-            done = self.finder.get_decision_path(day.isoformat())
-            if self.store.read_object(done, missing_ok=True) is None:
-                decide(output)
-                if output.is_symlink() or (output.exists() and not output.is_file()):
-                    raise ValueError("Decision output failed")
-                if output.is_file():
-                    body = output.read_bytes()
-                    target = Target.parse(body)
-                    if not target.fresh(self.exchange.market_clock()[0]):
-                        raise ValueError("Decision target expired")
-                    path = self.finder.get_target_path()
-                    previous = self.store.read_object(path, missing_ok=True)
-                    try:
-                        saved = Target.parse(previous) if previous is not None else None
-                    except ValueError:
-                        saved = None
-                    if saved is None or target.time > saved.time:
-                        self.store.write_object(path, body)
-                self.store.create_object(done, "{}")
+        if session is None or started < session[1]:
+
+            def catch_up() -> None:
+                previous = day - timedelta(days=1)
+                while not self.exchange.market_session(previous):
+                    previous -= timedelta(days=1)
+                self._decide(previous, output, decide)
+
+            attempt(catch_up)
+
+        if session:
+            opening, close = session
+
+            def trade_session() -> None:
+                now, is_open, _ = self.exchange.market_clock()
+                if now < opening and opening - started <= wait:
+                    sleep((opening - now).total_seconds() + 1)
+                    now, is_open, _ = self.exchange.market_clock()
+                if is_open and opening <= now < close:
+                    self.trade(now)
+
+            def decide_at_close() -> None:
+                now, is_open, _ = self.exchange.market_clock()
+                if now < close and close - started <= wait:
+                    sleep((close - now).total_seconds() + 1)
+                    now, is_open, _ = self.exchange.market_clock()
+                if not is_open and now >= close:
+                    self._decide(day, output, decide)
+
+            if started < close:
+                attempt(trade_session)
+            attempt(decide_at_close)
+
+        if failures:
+            first, *later = failures
+            for error in later:
+                first.add_note(f"{type(error).__name__}: {error}")
+            raise first
+
+    def _decide(self, day: date, output: Path, decide: Callable[[Path], None]) -> None:
+        """Publish a complete decision for a session that has closed."""
+        session = day.isoformat()
+        done = self.finder.get_decision_path(session)
+        if self.store.read_object(done, missing_ok=True) is not None:
+            return
+        output.unlink(missing_ok=True)
+        decide(output)
+        if output.is_symlink() or (output.exists() and not output.is_file()):
+            raise ValueError("Decision output failed")
+        if output.is_file():
+            body = output.read_bytes()
+            target = Target.parse(body)
+            if not target.fresh(self.exchange.market_clock()[0]):
+                raise ValueError("Decision target expired")
+            path = self.finder.get_target_path()
+            previous = self.store.read_object(path, missing_ok=True)
+            try:
+                saved = Target.parse(previous) if previous is not None else None
+            except ValueError:
+                saved = None
+            if saved is None or target.time > saved.time:
+                self.store.write_object(path, body)
+        self.store.create_object(done, json.dumps({"session": session}))
 
     def trade(self, now: datetime) -> None:
         """Resume an unfinished allocation before accepting a newer target.
