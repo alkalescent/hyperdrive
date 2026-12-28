@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import traceback
 from base64 import b64encode, urlsafe_b64encode
 from collections.abc import Callable
 from contextlib import suppress
@@ -213,10 +214,19 @@ def main() -> int:
                     secret=os.environ.get("REBALANCE_ALPACA_SECRET") if live else None,
                     paper=not live,
                 )
-                Rebalance(store, exchange).run(
-                    C.PathFinder().get_target_file(root),
-                    lambda path: run_private(store, root, "decide", target=path),
-                )
+                finder = C.PathFinder()
+                try:
+                    Rebalance(store, exchange).run(
+                        finder.get_target_file(root),
+                        lambda path: run_private(store, root, "decide", target=path),
+                    )
+                except BaseException:
+                    # The public log says only that it failed
+                    run_id = f"{datetime.now(UTC):%Y-%m-%dT%H%M%SZ}-{job}"
+                    store.create_object(
+                        finder.get_private_log_path(run_id), traceback.format_exc()
+                    )
+                    raise
             else:
                 run_private(store, root, job)
 

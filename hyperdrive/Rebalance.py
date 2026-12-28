@@ -13,7 +13,7 @@ from time import sleep
 from typing import Any
 
 from . import Constants as C
-from .Exchange import AlpacaEx, TradeAsset, TradeHolding
+from .Exchange import AlpacaEx, AlpacaRequestError, TradeAsset, TradeHolding
 from .Storage import Store
 
 
@@ -103,13 +103,17 @@ class Rebalance:
         if is_open and opening <= now < close:
             try:
                 self.trade(now)
-            except ValueError as error:
+            except InterruptedError:
+                raise
+            except Exception as error:
                 # The evening's decision is still made: it may replace a bad target
                 failure = error
             now, is_open, _ = self.exchange.market_clock()
-        self._decide(now, is_open, close, output, decide)
-        if failure:
-            raise failure
+        try:
+            self._decide(now, is_open, close, output, decide)
+        finally:
+            if failure:
+                raise failure
 
     def _decide(
         self,
@@ -155,37 +159,35 @@ class Rebalance:
         trade is an error.
         """
         raw = self.store.read_object(self.active, missing_ok=True)
-        try:
-            state = json.loads(raw) if raw else None
-            pending = Target.parse(state["target"]) if state else None
-            if state and pending and not self._receipt(pending):
-                if not pending.fresh(now):
-                    self.store.create_object(
-                        self.finder.get_rebalance_path(self.exchange.paper, pending.id),
-                        json.dumps(state | {"expired": True}),
-                    )
-                elif state.get("started"):
-                    self._apply(pending, state)
-                    return
-            body = self.store.read_object(
-                self.finder.get_target_path(), missing_ok=True
-            )
-            if body is None:
+        state = json.loads(raw) if raw else None
+        pending = Target.parse(state["target"]) if state else None
+        if state and pending and not self._receipt(pending):
+            if not pending.fresh(now):
+                self.store.create_object(
+                    self.finder.get_rebalance_path(self.exchange.paper, pending.id),
+                    json.dumps(state | {"expired": True}),
+                )
+            elif state.get("started"):
+                self._apply(pending, state)
                 return
+        body = self.store.read_object(self.finder.get_target_path(), missing_ok=True)
+        if body is None:
+            return
+        target = Target.parse(body)
+        if (
+            not target.fresh(now)
+            or (pending and target.time <= pending.time and target.id != pending.id)
+            or self._receipt(target)
+        ):
+            return
+        if pending and pending.weights.keys() - target.weights.keys():
+            # Bought for the last target after this one was decided, so it is sold
+            data = json.loads(body)
+            named = dict.fromkeys(pending.weights, 0)
+            data[C.TARGET_WEIGHTS] = named | data[C.TARGET_WEIGHTS]
+            body = json.dumps(data).encode()
             target = Target.parse(body)
-            if (
-                not target.fresh(now)
-                or (pending and target.time <= pending.time and target != pending)
-                or self._receipt(target)
-            ):
-                return
-            self._apply(target, {"target": body.decode(), "legs": None, "orders": {}})
-        except ValueError as error:
-            self.store.create_object(
-                self.finder.get_private_log_path(sha256(str(now).encode()).hexdigest()),
-                f"Trade validation failed: {error}\n",
-            )
-            raise
+        self._apply(target, {"target": body.decode(), "legs": None, "orders": {}})
 
     def _receipt(self, target: Target) -> bytes | None:
         path = self.finder.get_rebalance_path(self.exchange.paper, target.id)
@@ -232,16 +234,34 @@ class Rebalance:
                 continue
             order = exchange.find_trade_order(client_id)
             if order is None:
-                size = self._size(target, symbol, side, assets[symbol])
+                size, short = self._size(target, symbol, side, assets[symbol])
+                state["short"] = state.get("short") or short
                 if size:
                     if not self._may_order(target):
                         return
                     if not state.get("started"):
                         state["started"] = True
-                        self.store.write_object(self.active, json.dumps(state))
+                        self.store.write_object(
+                            self.active, json.dumps(state, default=str)
+                        )
                         if not self._may_order(target):
                             return
-                    order = exchange.submit_trade(symbol, side, client_id, **size)
+                    try:
+                        order = exchange.submit_trade(symbol, side, client_id, **size)
+                    except AlpacaRequestError as error:
+                        if error.status not in C.ORDER_REFUSALS:
+                            raise
+                        # Refused for good, so it holds back no later target
+                        state["orders"][client_id] = {
+                            "symbol": symbol,
+                            "side": side,
+                            "status": "rejected",
+                            "reason": str(error),
+                        }
+                        self.store.write_object(
+                            self.active, json.dumps(state, default=str)
+                        )
+                        continue
             state["orders"][client_id] = (
                 {"symbol": symbol, "side": side, **asdict(exchange.settle_trade(order))}
                 if order
@@ -257,10 +277,13 @@ class Rebalance:
             order and order["status"] != "filled" for order in state["orders"].values()
         ):
             raise ValueError("An order did not fill")
+        if state.get("short"):
+            raise ValueError("Buying power cut a buy short")
 
     def _size(
         self, target: Target, symbol: str, side: str, asset: TradeAsset
-    ) -> dict[str, Decimal]:
+    ) -> tuple[dict[str, Decimal], bool]:
+        """Size an order, and say whether buying power cuts it short."""
         exchange = self.exchange
         balance = exchange.get_trade_balance()
         holding = self._holdings(target).get(symbol)
@@ -268,30 +291,39 @@ class Rebalance:
         desired = balance.equity * target.weights[symbol]
         if side == C.SELL:
             if not holding or value <= desired:
-                return {}
+                return {}, False
             price = value / holding.quantity
             units = (
                 min(holding.available, (value - desired) / price) / asset.quantity_step
             )
             qty = units.to_integral_value(rounding=ROUND_DOWN) * asset.quantity_step
             if qty >= asset.minimum_quantity and qty * price >= C.ALPACA_MIN_ORDER:
-                return {"quantity": qty}
-            return {}
+                return {"quantity": qty}, False
+            return {}, False
 
-        reserve = balance.equity * (1 - sum(target.weights.values()))
-        amount = min(desired - value, balance.cash - reserve).quantize(
-            Decimal("0.01"), ROUND_DOWN
-        )
+        for wait in (*C.BUYING_POWER_WAITS, 0):
+            desired = balance.equity * target.weights[symbol]
+            reserve = balance.equity * (1 - sum(target.weights.values()))
+            amount = min(desired - value, balance.cash - reserve)
+            short = desired - value - amount > max(
+                Decimal(C.ALPACA_MIN_ORDER),
+                balance.equity * Decimal(C.REBALANCE_TOLERANCE),
+            )
+            if not short or not wait:
+                break
+            sleep(wait)
+            balance = exchange.get_trade_balance()
+        amount = amount.quantize(Decimal("0.01"), ROUND_DOWN)
         if amount < C.ALPACA_MIN_ORDER:
-            return {}
+            return {}, short
         if asset.fractional:
             if (
                 asset.crypto
                 and amount
                 < asset.minimum_quantity * exchange.get_trade_ask(symbol, asset)
             ):
-                return {}
-            return {"amount": amount}
+                return {}, short
+            return {"amount": amount}, short
 
         ask = exchange.get_trade_ask(symbol, asset)
         limit = ask.quantize(
@@ -300,5 +332,5 @@ class Rebalance:
         if limit:
             qty = (amount / limit).to_integral_value(rounding=ROUND_DOWN)
             if qty * limit >= C.ALPACA_MIN_ORDER:
-                return {"quantity": qty, "limit_price": limit}
-        return {}
+                return {"quantity": qty, "limit_price": limit}, short
+        return {}, short

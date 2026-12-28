@@ -1114,7 +1114,10 @@ class TestAlpacaClock:
             status=status,
         )
 
-        with pytest.raises(RuntimeError, match="clock refused"):
+        with (
+            patch("hyperdrive.Exchange.sleep"),
+            pytest.raises(RuntimeError, match="clock refused"),
+        ):
             alpaca.get_clock()
 
     def test_get_clock_uses_request_timeout(self, alpaca: Any) -> None:

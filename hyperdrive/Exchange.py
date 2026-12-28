@@ -352,9 +352,16 @@ class AlpacaEx(CEX):
             "APCA-API-KEY-ID": self.token,
             "APCA-API-SECRET-KEY": self.secret,
         }
-        response = requests.request(
-            method, url, json=payload, headers=headers, timeout=C.API_TIMEOUT
-        )
+        for attempt in range(C.DEFAULT_RETRIES + 1):
+            response = requests.request(
+                method, url, json=payload, headers=headers, timeout=C.API_TIMEOUT
+            )
+            if response.status_code != 429 or attempt == C.DEFAULT_RETRIES:
+                break
+            # Refused before it reached the book, so a retry cannot double an order
+            reset = response.headers.get("X-RateLimit-Reset", "")
+            wait = float(reset) - time.time() if reset.isdigit() else 60
+            sleep(min(60, max(1, wait)))
         if response.ok:
             # A cancelled order answers 204 with no body, so decoding is guarded.
             return response.json() if response.content else None
