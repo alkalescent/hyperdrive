@@ -1014,7 +1014,7 @@ def test_indicator_script_fails_when_one_source_fails(
     ("script", "provider", "save", "options"),
     [
         ("indices", "Indices", "save_ndx", {}),
-        ("unrate", "LaborStats", "save_unemployment_rate", {"timeframe": "2y"}),
+        ("unrate", "LaborStats", "save_unemployment_rate", {"timeframe": "6y"}),
     ],
 )
 def test_simple_data_scripts_save(
