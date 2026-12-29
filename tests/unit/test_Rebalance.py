@@ -361,14 +361,19 @@ def test_schedule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) ->
             assert store.read_object(FINDER.get_target_path())
 
 
-@pytest.mark.parametrize("live", ["", "false", "TRUE", "true"])
-def test_entrypoint(monkeypatch: pytest.MonkeyPatch, live: str) -> None:
+@pytest.mark.parametrize(
+    ("live", "test_mode"),
+    [("", False), ("false", False), ("TRUE", False), ("true", False), ("true", True)],
+)
+def test_entrypoint(
+    monkeypatch: pytest.MonkeyPatch, live: str, test_mode: bool
+) -> None:
     """Select the account only through the exact live switch."""
     from hyperdrive import Exchange, PrivateRun, Storage
 
     store, broker = Bucket(), Broker()
     store.create_object(FINDER.get_decision_path("2026-11-26"), "{}")
-    monkeypatch.setattr(C, "TEST", False)
+    monkeypatch.setattr(C, "TEST", test_mode)
     monkeypatch.setattr(Storage, "Store", lambda: store)
     monkeypatch.setattr(sys, "argv", ["fixture", "rebalance"])
     for key, value in {
@@ -381,7 +386,7 @@ def test_entrypoint(monkeypatch: pytest.MonkeyPatch, live: str) -> None:
         monkeypatch.setenv(key, value)
 
     def factory(*, token: str | None, secret: str | None, paper: bool) -> Broker:
-        assert paper is (live != "true")
+        assert paper is (live != "true" or test_mode)
         assert (token, secret) == ((None, None) if paper else ("fixture", "fixture"))
         return broker
 
@@ -439,7 +444,7 @@ def test_refused_order_holds_back_no_later_target(status: int) -> None:
     assert broker.sent[-1][0] == "BBB"
 
 
-@pytest.mark.parametrize("status", [401, 429, 500])
+@pytest.mark.parametrize("status", [401, 429, 500, 503])
 def test_broker_failure_is_resumed(tmp_path: Path, status: int) -> None:
     """A failure that says nothing on the order leaves it to the next run."""
     store, broker = Bucket(), Broker()
@@ -848,7 +853,9 @@ def test_carry_only_held_assets_after_merger(
     )
 
 
-@pytest.mark.parametrize("previous_status", ["absent", "traded", "unused", "started"])
+@pytest.mark.parametrize(
+    "previous_status", ["absent", "traded", "unused", "planned", "started"]
+)
 def test_replacement_reports_only_a_stranded_target(
     http: AlpacaAnswers, tmp_path: Path, previous_status: str
 ) -> None:
@@ -861,10 +868,12 @@ def test_replacement_reports_only_a_stranded_target(
         store.write_object(FINDER.get_target_path(), old)
     if previous_status == "traded":
         store.create_object(FINDER.get_rebalance_path(True, old_id), "{}")
-    if previous_status == "started":
+    if previous_status in {"started", "planned"}:
         store.write_object(
             FINDER.get_rebalance_path(True),
-            json.dumps({"target": old.decode(), "started": True}),
+            json.dumps(
+                {"target": old.decode(), "started": previous_status == "started"}
+            ),
         )
     new = target(at=http.broker.now, id=str(TUESDAY))
     decide = Mock(side_effect=lambda path: path.write_bytes(new))
@@ -873,7 +882,7 @@ def test_replacement_reports_only_a_stranded_target(
 
     with (
         pytest.raises(ValueError, match="replaced before it was traded")
-        if previous_status == "unused"
+        if previous_status in {"unused", "planned"}
         else nullcontext()
     ):
         runner.run(output, decide)
@@ -1163,3 +1172,212 @@ def test_receipt_read_error_preserves_decision_and_evidence(
         Rebalance(store, http.exchange).run(output, decide)
     Rebalance(store, http.exchange).run(output, decide)
     decide.assert_called_once()
+
+
+@pytest.mark.parametrize("age", [timedelta(days=5), timedelta(days=5, seconds=1)])
+def test_target_freshness_boundary(age: timedelta) -> None:
+    """Allow the last eligible instant and retire the target just after it."""
+    assert Target.parse(target(at=NOW - age)).fresh(NOW) is (age == timedelta(days=5))
+
+
+def test_broker_id_separates_targets() -> None:
+    """A second allocation may buy the same symbol under its own order ID."""
+    store, broker = Bucket(), Broker()
+    broker.positions, broker.cash = {}, D(100)
+    path = FINDER.get_target_path()
+    runner = Rebalance(store, broker)
+    store.write_object(path, target('{"BBB":0.4}', id="first"))
+    runner.trade(broker.now)
+    broker.next_day()
+    store.write_object(path, target('{"BBB":0.6}', at=broker.now, id="second"))
+    runner.trade(broker.now)
+    assert broker.sent == [
+        ("BBB", C.BUY, {"amount": D(40)}),
+        ("BBB", C.BUY, {"amount": D(20)}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("weight", "side", "size"),
+    [("0.9", C.BUY, {"amount": D(10)}), ("0.6", C.SELL, {"quantity": D(1)})],
+)
+def test_plan_uses_equity(weight: str, side: str, size: dict[str, Decimal]) -> None:
+    """Plan against position dollars and the full account value."""
+    store, broker = Bucket(), Broker()
+    store.write_object(FINDER.get_target_path(), target(f'{{"AAA":{weight}}}'))
+    Rebalance(store, broker).trade(broker.now)
+    assert broker.sent == [("AAA", side, size)]
+
+
+def test_sale_respects_available_and_increment() -> None:
+    """Round a sale down to a lot that fits the broker's available shares."""
+    store, broker = Bucket(), Broker()
+    broker.positions["AAA"] = TradeHolding(D(4), D("1.19"), D(80))
+    broker.get_trade_asset = Mock(return_value=TradeAsset(True, False, D("0.1")))
+    store.write_object(FINDER.get_target_path(), target('{"AAA":0}'))
+    Rebalance(store, broker).trade(broker.now)
+    assert broker.sent == [("AAA", C.SELL, {"quantity": D("1.1")})]
+
+
+def test_buy_keeps_cash_reserve() -> None:
+    """Round spend down after keeping the target's cash allocation."""
+    store, broker = Bucket(), Broker()
+    broker.positions, broker.cash = {}, D("99.755")
+    store.write_object(FINDER.get_target_path(), target('{"BBB":0.8}'))
+    Rebalance(store, broker).trade(broker.now)
+    assert broker.sent == [("BBB", C.BUY, {"amount": D("79.75")})]
+
+
+def test_recheck_after_started_write() -> None:
+    """Do not send the first leg once the market closes during its journal write."""
+    store, broker = Bucket(), Broker()
+    active = FINDER.get_rebalance_path(True)
+    write = store.write_object
+
+    def slow_write(key: str, body: str | bytes) -> None:
+        write(key, body)
+        if key == active and json.loads(body).get("started"):
+            broker.now = broker.session[1]
+
+    store.write_object = Mock(side_effect=slow_write)
+    store.write_object(FINDER.get_target_path(), target())
+    Rebalance(store, broker).trade(broker.now)
+    assert not broker.sent
+    assert (
+        store.read_object(FINDER.get_rebalance_path(True, "fake"), missing_ok=True)
+        is None
+    )
+
+
+@pytest.mark.parametrize("case", ["sell", "buy dollars", "buy coin"])
+def test_order_minimums(case: str) -> None:
+    """Reject a size below the venue's share, dollar or coin minimum."""
+    broker = Broker()
+    runner = Rebalance(Bucket(), broker)
+    side, symbol, asset = C.BUY, "BBB", TradeAsset(True, False)
+    if case == "sell":
+        side, symbol, asset = C.SELL, "AAA", TradeAsset(True, False, D("0.1"), D(2))
+        broker.positions["AAA"] = TradeHolding(D(4), D(1), D(80))
+    elif case == "buy dollars":
+        broker.cash = D("0.99")
+    else:
+        broker.cash = D(20)
+        asset = TradeAsset(True, True, D("0.1"), D(1))
+    allocation = Target.parse(
+        target(f'{{"AAA":0,"{symbol}":1}}' if symbol != "AAA" else '{"AAA":0}')
+    )
+    size, _ = runner._size(allocation, symbol, side, asset)
+    assert size == {}
+
+
+def test_eastern_session_after_utc_midnight(
+    http: AlpacaAnswers, tmp_path: Path
+) -> None:
+    """A late Friday start asks for Friday's calendar and marks that decision."""
+    http.move(FRIDAY, 22)
+    store = Bucket()
+    calendar = Mock(wraps=http.exchange.market_session)
+    http.exchange.market_session = calendar
+    decide = Mock()
+    Rebalance(store, http.exchange).run(FINDER.get_target_file(tmp_path), decide)
+    calendar.assert_called_once_with(FRIDAY)
+    decide.assert_called_once()
+    assert store.read_object(FINDER.get_decision_path(str(FRIDAY)))
+    assert not http.post_ids
+
+
+def test_orders_at_open(http: AlpacaAnswers, tmp_path: Path) -> None:
+    """At the opening bell a clock that says open permits trades."""
+    http.move(TUESDAY, 9, 30)
+    store = Bucket()
+    store.create_object(FINDER.get_decision_path(str(FRIDAY)), "{}")
+    store.write_object(FINDER.get_target_path(), target(at=eastern(FRIDAY, 16, 1)))
+    Rebalance(store, http.exchange).run(FINDER.get_target_file(tmp_path), Mock())
+    assert [symbol for symbol, _, _ in http.broker.sent] == ["AAA", "BBB"]
+
+
+@pytest.mark.parametrize("invalid", ["symlink", "stale"])
+def test_rejects_invalid_decision_output(
+    http: AlpacaAnswers, tmp_path: Path, invalid: str
+) -> None:
+    """An unusable decision cannot publish a target or mark its session done."""
+    http.move(TUESDAY, 13, 1)
+    output = FINDER.get_target_file(tmp_path)
+    at = http.broker.now
+    if invalid == "symlink":
+        payload = tmp_path / "other.json"
+        payload.write_bytes(target(at=at))
+        try:
+            output.symlink_to(payload)
+        except OSError:
+            pytest.skip("Symlink creation unavailable")
+        output.unlink()
+        decide = Mock(side_effect=lambda path: path.symlink_to(payload))
+        message = "Decision output failed"
+    else:
+        decide = Mock(
+            side_effect=lambda path: path.write_bytes(target(at=at - timedelta(days=6)))
+        )
+        message = "Decision target expired"
+    store = Bucket()
+    with pytest.raises(ValueError, match=message):
+        Rebalance(store, http.exchange).run(output, decide)
+    assert not store.objects
+
+
+def test_interrupted_lookup_stops_all_phases(
+    http: AlpacaAnswers, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interrupting catch-up before publication stops before the trade phase."""
+    http.move(TUESDAY, 10)
+    store = Bucket()
+    path = FINDER.get_target_path()
+    old = target(at=eastern(FRIDAY - timedelta(days=1), 16, 1), id="old")
+    store.write_object(path, old)
+    read = store.read_object
+    interrupted_once = False
+
+    def interrupted(key: str, *, missing_ok: bool = False) -> bytes | None:
+        nonlocal interrupted_once
+        if key == FINDER.get_rebalance_path(True, "old") and not interrupted_once:
+            interrupted_once = True
+            raise InterruptedError
+        return read(key, missing_ok=missing_ok)
+
+    monkeypatch.setattr(store, "read_object", interrupted)
+    new = target(at=eastern(FRIDAY, 16, 1), id="new")
+    decide = Mock(side_effect=lambda output: output.write_bytes(new))
+    with pytest.raises(InterruptedError):
+        Rebalance(store, http.exchange).run(FINDER.get_target_file(tmp_path), decide)
+    assert store.objects == {path: old}
+    assert not http.post_ids
+
+
+def test_terminal_report_is_used_in_the_receipt() -> None:
+    """Journal the settled fill when the order was pending at submission."""
+    store, broker = Bucket(), Broker()
+    path = FINDER.get_target_path()
+    body = target('{"AAA":0}')
+    store.write_object(path, body)
+    order_id = _client_id(Target.parse(body), "AAA", C.SELL)
+    pending = TradeOrder("order", order_id, "new", D(0), None)
+    filled = replace(pending, status="filled", filled_quantity=D(4), filled_price=D(20))
+    broker.submit_trade = Mock(return_value=pending)
+    broker.orders[order_id] = filled
+    broker.find_trade_order = Mock(return_value=None)
+    Rebalance(store, broker).trade(broker.now)
+    receipt = json.loads(store.objects[FINDER.get_rebalance_path(True, "fake")])
+    assert receipt["orders"][order_id]["filled_quantity"] == "4"
+    assert receipt["orders"][order_id]["status"] == "filled"
+
+
+def test_same_time_different_id_cannot_replay() -> None:
+    """A different ID with the same timestamp cannot undo a finished allocation."""
+    store, broker = Bucket(), Broker()
+    path = FINDER.get_target_path()
+    runner = Rebalance(store, broker)
+    store.write_object(path, target())
+    runner.trade(broker.now)
+    store.write_object(path, target('{"BBB":0}', id="different"))
+    runner.trade(broker.now)
+    assert [side for _, side, _ in broker.sent] == [C.SELL, C.BUY]

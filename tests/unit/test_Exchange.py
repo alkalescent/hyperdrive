@@ -9,7 +9,7 @@ import itertools
 import sys
 import urllib.parse
 from collections.abc import Generator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from time import monotonic
 from typing import Any, cast
@@ -315,6 +315,30 @@ def fake_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 # ============================================================
 # Test Classes
 # ============================================================
+
+
+def test_paper_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the paper host and paper credentials on a normal workflow run."""
+    from hyperdrive.Exchange import AlpacaEx
+
+    monkeypatch.setattr(C, "TEST", False)
+    monkeypatch.setenv("ALPACA_PAPER", "paper-key")
+    monkeypatch.setenv("ALPACA_PAPER_SECRET", "paper-secret")
+    with responses.RequestsMock() as api:
+        api.get(
+            "https://paper-api.alpaca.markets/v2/account",
+            json={"status": "ACTIVE"},
+            match=[
+                responses.matchers.header_matcher(
+                    {
+                        "APCA-API-KEY-ID": "paper-key",
+                        "APCA-API-SECRET-KEY": "paper-secret",
+                    }
+                )
+            ],
+        )
+        broker = AlpacaEx(token="live-key", secret="live-secret", paper=True)
+        assert broker.get_account() == {"status": "ACTIVE"}
 
 
 class TestAlpacaEx:
@@ -627,6 +651,9 @@ class TestKraken:
         )
         result = kraken.order("XXBT", "ZUSD", "buy", 0.01, test=True)
         assert "txid" in result
+        request = mock_kraken_api.calls[-1].request
+        payload = urllib.parse.parse_qs(str(request.body))
+        assert "viqc" in payload["oflags"][0].split(",")
 
     def test_get_test_side(self, kraken: Any) -> None:
         """Test getting test order side (opposite for testing)."""
@@ -1615,9 +1642,13 @@ def test_rebalance_order(
 
 @pytest.mark.parametrize("status", [200, 404, 503])
 def test_rebalance_lost_post(
-    alpaca: Any, mock_alpaca_api: responses.RequestsMock, status: int
+    alpaca: Any,
+    mock_alpaca_api: responses.RequestsMock,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
 ) -> None:
-    """Distinguish a lost reply, an absent order and a failed lookup."""
+    """Look up an ambiguous POST by ID without sending the order again."""
+    monkeypatch.setattr("hyperdrive.Exchange.sleep", lambda _: None)
     mock_alpaca_api.replace(
         responses.POST, "https://paper-api.alpaca.markets/v2/orders", status=503
     )
@@ -1630,6 +1661,10 @@ def test_rebalance_lost_post(
         assert alpaca.settle_trade(
             alpaca.submit_trade("AAA", C.BUY, "fake", amount=Decimal(2))
         ).ended
+        assert [call.request.method for call in mock_alpaca_api.calls] == [
+            "POST",
+            "GET",
+        ]
     elif status == 404:
         assert alpaca.find_trade_order("fake") is None
     else:
@@ -1713,7 +1748,12 @@ def test_rebalance_balance(alpaca: Any, monkeypatch: pytest.MonkeyPatch) -> None
     assert alpaca.get_trade_balance() == balance
     account["buying_power"] = "150"
     assert alpaca.get_trade_balance().cash == 150
-    for wrong in ({"cash": "-1"}, {"equity": "0"}, {"trading_blocked": True}):
+    for wrong in (
+        {"cash": "-1"},
+        {"equity": "0"},
+        {"trading_blocked": True},
+        {"account_blocked": True},
+    ):
         monkeypatch.setattr(alpaca, "get_account", lambda wrong=wrong: account | wrong)
         with pytest.raises(ValueError, match="cannot rebalance"):
             alpaca.get_trade_balance()
@@ -1802,3 +1842,95 @@ def test_rebalance_clock(alpaca: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         True,
         datetime(2026, 12, 31, 21, tzinfo=UTC),
     )
+
+
+def test_rebalance_rejects_impossible_holdings(
+    alpaca: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A position cannot have more available shares than shares owned."""
+    monkeypatch.setattr(
+        alpaca,
+        "get_positions",
+        lambda: [
+            {
+                "symbol": "AAA",
+                "asset_class": "us_equity",
+                "side": "long",
+                "qty": "1",
+                "qty_available": "2",
+                "market_value": "30",
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="Unsupported position"):
+        alpaca.get_trade_holdings()
+
+
+def test_rebalance_calendar_offsets(
+    alpaca: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The provider's local calendar bells carry the offset for each date."""
+    monkeypatch.setattr(
+        alpaca, "make_request", lambda *_: [{"open": "09:30", "close": "13:00"}]
+    )
+    for day, open_hour in ((date(2026, 11, 27), 14), (date(2026, 7, 2), 13)):
+        assert alpaca.market_session(day) == (
+            datetime.combine(day, time(open_hour, 30), UTC),
+            datetime.combine(day, time(open_hour + 4), UTC),
+        )
+
+
+@pytest.mark.parametrize("count", [1, 500])
+def test_rebalance_open_ids(
+    alpaca: Any, mock_alpaca_api: responses.RequestsMock, count: int
+) -> None:
+    """Reconcile open orders by client ID and refuse a possibly truncated list."""
+    mock_alpaca_api.get(
+        "https://paper-api.alpaca.markets/v2/orders?status=open&limit=500",
+        json=[
+            {"id": f"order-{i}", "client_order_id": f"client-{i}", "status": "new"}
+            for i in range(count)
+        ],
+    )
+    if count == 500:
+        with pytest.raises(ValueError, match="open order limit"):
+            alpaca.get_open_trade_ids()
+    else:
+        assert alpaca.get_open_trade_ids() == {"client-0"}
+
+
+def test_rebalance_exchange_records_partial_fill(
+    alpaca: Any, fake_clock: list[float], mock_alpaca_api: responses.RequestsMock
+) -> None:
+    """Read the actual fill after the broker cancels the outstanding quantity."""
+    url = "https://paper-api.alpaca.markets/v2/orders/order"
+    partial = {
+        "id": "order",
+        "client_order_id": "client",
+        "status": "partially_filled",
+        "qty": "3",
+        "filled_qty": "1",
+        "filled_avg_price": "20.25",
+    }
+    mock_alpaca_api.get(url, json=partial)
+    mock_alpaca_api.get(url, json=partial | {"status": "canceled"})
+    order = alpaca.settle_trade(TradeOrder("order", "client", "new", Decimal(0), None))
+    assert order == TradeOrder(
+        "order", "client", "canceled", Decimal(1), Decimal("20.25")
+    )
+    assert fake_clock == [C.ORDER_POLL_DELAY]
+
+
+def test_binance_excludes_locked_balance(
+    binance: Any, mock_binance_client: MagicMock
+) -> None:
+    """Spend only the quote balance the exchange marks as free."""
+    mock_binance_client.get_asset_balance.return_value = {
+        "asset": "USD",
+        "free": "100",
+        "locked": "900",
+    }
+    binance.order("BTC", "USD", C.BUY)
+    assert Decimal(
+        mock_binance_client.create_order.call_args.kwargs["quoteOrderQty"]
+    ) == (Decimal("99.9"))

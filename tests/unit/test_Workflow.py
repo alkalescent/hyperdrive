@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pandas as pd
 import pytest
 import yaml
 
@@ -283,6 +284,25 @@ def test_keepalive_enables_workflows_with_its_own_token(
     assert log.read_text().split() == [f"{path}/1/enable", f"{path}/2/enable"]
     assert run.returncode == refused
     assert ("workflows 1\n" in run.stdout) == refused
+
+
+def test_paused_coin_order_does_not_contact_exchanges() -> None:
+    """A changed signal must leave the coin exchanges untouched while paused."""
+    from hyperdrive import Constants as C
+
+    with (
+        patch("hyperdrive.DataSource.MarketData") as market,
+        patch("hyperdrive.Exchange.Binance") as binance,
+        patch("hyperdrive.Exchange.Kraken") as kraken,
+        patch("hyperdrive.OrderGuard.OrderGuard") as guard,
+    ):
+        market.return_value.reader.load_csv.return_value = pd.DataFrame(
+            {C.TIME: ["2026-12-30", "2026-12-31"], C.SIG: [False, True]}
+        )
+        runpy.run_path("scripts/execute_order.py")
+    binance.assert_not_called()
+    kraken.assert_not_called()
+    guard.assert_not_called()
 
 
 def test_the_order_step_holds_exchange_keys_only_while_it_trades() -> None:

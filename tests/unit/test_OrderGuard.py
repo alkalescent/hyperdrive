@@ -281,3 +281,11 @@ class TestOrderGuard:
 
         assert order(exchange)["id"] == ID
         assert exchange.sent == 1
+
+    def test_alert_wait_stops_between_ticks(
+        self, bucket: Any, exchange: Any, clock: Clock
+    ) -> None:
+        """An alert deadline between polling ticks still bounds the wait."""
+        remaining = C.ALERT_POLL_DELAY / 2
+        assert order(exchange, minutes=(C.ALERT_WAIT - remaining) / 60)["id"] == ID
+        assert clock.waits == [remaining]
