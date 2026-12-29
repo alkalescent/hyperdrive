@@ -116,10 +116,11 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
-          BINANCE_KEY: ${{ secrets.BINANCE_KEY }}
-          BINANCE_SECRET: ${{ secrets.BINANCE_SECRET }}
-          KRAKEN_KEY: ${{ secrets.KRAKEN_KEY }}
-          KRAKEN_SECRET: ${{ secrets.KRAKEN_SECRET }}
+          # The exchange keys return when execute_order.py sets should_order again.
+          # BINANCE_KEY: ${{ secrets.BINANCE_KEY }}
+          # BINANCE_SECRET: ${{ secrets.BINANCE_SECRET }}
+          # KRAKEN_KEY: ${{ secrets.KRAKEN_KEY }}
+          # KRAKEN_SECRET: ${{ secrets.KRAKEN_SECRET }}
           PREF_EXCHANGE: ${{ secrets.PREF_EXCHANGE }}
         run: uv run --frozen --no-dev python scripts/execute_order.py
 

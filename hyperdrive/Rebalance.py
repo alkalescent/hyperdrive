@@ -158,7 +158,8 @@ class Rebalance:
             target = Target.parse(body)
             if "replaces" in json.loads(body):
                 raise ValueError("Decision uses a reserved target field")
-            if not target.fresh(self.exchange.market_clock()[0]):
+            now = self.exchange.market_clock()[0]
+            if not target.fresh(now):
                 raise ValueError("Decision target expired")
             path = self.finder.get_target_path()
             previous = self.store.read_object(path, missing_ok=True)
@@ -166,7 +167,8 @@ class Rebalance:
                 saved = Target.parse(previous) if previous is not None else None
             except ValueError:
                 saved = None
-            if saved is None or target.time > saved.time:
+            # A target dated after now never trades, and it would outrank every decision.
+            if saved is None or target.time > saved.time or saved.time > now:
                 if saved and previous:
                     candidates = self._replacement_ids(previous)
                     if saved.id != target.id:

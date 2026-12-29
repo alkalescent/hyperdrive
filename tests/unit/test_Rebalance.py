@@ -1115,6 +1115,25 @@ def test_same_target_id_is_not_its_own_replacement(
     )
 
 
+def test_a_future_target_does_not_outrank_a_decision(
+    http: AlpacaAnswers, tmp_path: Path
+) -> None:
+    """A saved target dated after now never trades, so the new decision replaces it."""
+    store = Bucket()
+    http.move(TUESDAY, 13, 1)
+    path = FINDER.get_target_path()
+    later = http.broker.now + timedelta(days=30)
+    store.write_object(path, target(at=later, id="later"))
+    new = target(at=http.broker.now, id=str(TUESDAY))
+    decide = Mock(side_effect=lambda output: output.write_bytes(new))
+    runner = Rebalance(store, http.exchange)
+    # The run reports the target that it replaced
+    with pytest.raises(ValueError, match="replaced before it was traded"):
+        runner.run(FINDER.get_target_file(tmp_path), decide)
+    saved = json.loads(store.objects[path])
+    assert saved["id"] == str(TUESDAY)
+
+
 def test_receipt_read_error_preserves_decision_and_evidence(
     http: AlpacaAnswers, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
