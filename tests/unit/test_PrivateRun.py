@@ -1,5 +1,6 @@
 import json
 import re
+import runpy
 import subprocess
 import sys
 from base64 import urlsafe_b64decode
@@ -169,7 +170,19 @@ def test_job_environment(
     """Start in the private code with the step's settings, less the withheld ones."""
     bucket = Bucket(store)
     give(monkeypatch, SHOW)
-    for name in runner.WITHHELD:
+    withheld = {
+        "PRIVATE_CODE",
+        "RENOVATE_APP_ID",
+        "RENOVATE_APP_PRIVATE_KEY",
+        "REBALANCE_ALPACA",
+        "REBALANCE_ALPACA_SECRET",
+        "GITHUB_ENV",
+        "GITHUB_OUTPUT",
+        "GITHUB_PATH",
+        "GITHUB_STATE",
+        "GITHUB_STEP_SUMMARY",
+    }
+    for name in withheld:
         monkeypatch.setenv(name, "fixture")
     monkeypatch.setenv("POLYGON", "forwarded")
     root = tmp_path.resolve()
@@ -186,7 +199,7 @@ def test_job_environment(
     assert env["PYTHONPATH"] == str(private)
     assert env["POLYGON"] == "forwarded"
     assert env.get("TARGET_FILE") == (str(target) if target else None)
-    assert not runner.WITHHELD & env.keys()
+    assert not withheld & env.keys()
     assert capfd.readouterr() == ("", "")
 
 
@@ -257,3 +270,37 @@ raise SystemExit(quiet_cli(task))
         f"Private step {end}",
     ]
     assert not result.stderr
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_main_removes_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Mock, fails: bool
+) -> None:
+    """A finished or failed job leaves no private checkout on disk."""
+    from hyperdrive import Storage
+
+    Bucket(store)
+    give(monkeypatch, "raise ValueError('fixture')" if fails else "print('fixture')")
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["fixture", "job"])
+    monkeypatch.setattr(Storage, "Store", lambda: store)
+
+    def cli(task: Any) -> int:
+        if fails:
+            with pytest.raises(subprocess.CalledProcessError):
+                task()
+            return 1
+        task()
+        return 0
+
+    monkeypatch.setattr(runner, "quiet_cli", cli)
+    assert runner.main() == int(fails)
+    assert not list(tmp_path.iterdir())
+
+
+def test_entrypoint_exits_with_main_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command must pass the runner's failure to the workflow process."""
+    monkeypatch.setattr(runner, "main", lambda: 1)
+    with pytest.raises(SystemExit) as failure:
+        runpy.run_path("scripts/run_private.py", run_name="__main__")
+    assert failure.value.code == 1
