@@ -378,11 +378,10 @@ jobs:
     needs: [update-indices]
     if: ${{ !startsWith(github.head_ref, 'renovate/') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     # PRs exercise Alpaca paper data against dev S3; production covers both providers.
     env:
-      OHLC_TIMEFRAME: 1m
-      OHLC_WORKER_TIMEOUT_SECONDS: 300
+      OHLC_WORKER_TIMEOUT_SECONDS: 600
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup

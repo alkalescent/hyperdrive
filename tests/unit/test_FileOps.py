@@ -1030,3 +1030,14 @@ class TestFileReader:
 
             with pytest.raises(pd.errors.EmptyDataError):
                 reader.load_csv(csv_path)
+
+    def test_merge_retains_old_columns(
+        self, tmp_path: Path, reader: FileReader
+    ) -> None:
+        """A slim update does not remove volume from untouched historical rows."""
+        path = tmp_path / "bars.csv"
+        path.write_text(f"{C.TIME},{C.CLOSE},{C.VOL}\n2026-12-24,105,1000\n")
+        new = pd.DataFrame({C.TIME: ["2026-12-27"], C.CLOSE: [106]})
+        merged = reader.update_df(str(path), new, C.TIME, C.DATE_FMT)
+        assert merged[C.CLOSE].tolist() == [105, 106]
+        assert merged[C.VOL].iloc[0] == 1000

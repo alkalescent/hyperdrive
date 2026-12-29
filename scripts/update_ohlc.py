@@ -16,6 +16,10 @@ DEFAULT_TIMEFRAME = "5d"
 # Alpaca sends years of daily prices for a coin in one request, so each run also
 # replaces older rows that are wrong or missing.
 ALPACA_CRYPTO_TIMEFRAME = "2y"
+# A split or dividend changes every earlier adjusted price of a stock. With only
+# the last days replaced, the older rows keep their old scale, and the split looks
+# like a price jump.
+ALPACA_STOCK_TIMEFRAME = "max"
 
 
 def _limit_symbols(symbols: list[str], env_name: str) -> list[str]:
@@ -70,9 +74,12 @@ def _update_symbol(
     started = monotonic()
     print(f"{label}: starting", flush=True)
     try:
+        if timeframe != DEFAULT_TIMEFRAME:
+            # A long history would hide that the last days are missing.
+            source.get_ohlc(symbol=api_symbol, timeframe=DEFAULT_TIMEFRAME, retries=1)
         source.save_ohlc(
             symbol=api_symbol,
-            timeframe=os.environ.get("OHLC_TIMEFRAME") or timeframe,
+            timeframe=timeframe,
             retries=1,
         )
         with counter.get_lock():
@@ -99,7 +106,7 @@ def update_alpc_ohlc(
 ) -> None:
     """Update Alpaca stock and crypto OHLC data inside the worker."""
     alpaca = AlpacaData(paper=C.TEST)
-    scope = [(symbol, symbol, DEFAULT_TIMEFRAME) for symbol in stock_symbols]
+    scope = [(symbol, symbol, ALPACA_STOCK_TIMEFRAME) for symbol in stock_symbols]
     scope.extend(
         (symbol, C.ALPC_TO_POLY_CRYPTO.get(symbol, symbol), ALPACA_CRYPTO_TIMEFRAME)
         for symbol in crypto_symbols

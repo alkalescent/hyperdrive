@@ -58,6 +58,16 @@ class TestPathFinder:
             "data", "ohlc", "polygon", "TSLA.csv"
         )
 
+    def test_crypto_storage_symbols(self) -> None:
+        """Keep different coins under distinct keys understood by readers."""
+        assert [
+            finder.get_ohlc_path(C.ALPC_TO_POLY_CRYPTO[symbol], "alpaca")
+            for symbol in ("BTC/USD", "ETH/USD", "LTC/USD")
+        ] == [
+            os.path.join("data", "ohlc", "alpaca", ticker + ".csv")
+            for ticker in ("X%3ABTCUSD", "X%3AETHUSD", "X%3ALTCUSD")
+        ]
+
     def test_get_intraday_path(self) -> None:
         """Test getting intraday CSV path for various symbols and dates."""
         assert finder.get_intraday_path("aapl", "2020-01-01") == os.path.join(

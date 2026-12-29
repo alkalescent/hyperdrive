@@ -425,3 +425,17 @@ class TestWorkFlow:
 
             result = flow.is_any_workflow_running()
             assert result is True
+
+    def test_calendar_scope_reserves_crypto_time(self) -> None:
+        """Keep the Polygon slot reserved after the last stock request."""
+        start = datetime(2026, 12, 29, 16, tzinfo=UTC)
+        with (
+            patch.object(flow, "get_workflow_start_time", return_value=start),
+            patch("hyperdrive.Workflow.MarketData") as market,
+            patch("hyperdrive.Workflow.datetime") as clock,
+        ):
+            market.return_value.get_symbols.return_value = ["AAPL"]
+            clock.now.return_value = start + timedelta(seconds=60)
+            assert flow.is_workflow_running("intraday", buffer_min=0)
+            clock.now.return_value = start + timedelta(seconds=300)
+            assert not flow.is_workflow_running("intraday", buffer_min=0)

@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import boto3
 import pandas as pd
@@ -135,22 +135,6 @@ def test_update_fails_when_nothing_is_stored(
     assert "Stored 0 " in capsys.readouterr().out
 
 
-def test_ohlc_worker_uses_timeframe_override(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Use the workflow timeframe when updating OHLC data."""
-    module = load_script("scripts.update_ohlc")
-    monkeypatch.setenv("OHLC_TIMEFRAME", "1m")
-    monkeypatch.setattr(module.C, "CI", False)
-    provider = MagicMock(provider="alpaca")
-    counter = Counter()
-
-    module._update_symbol(provider, "AAPL", "AAPL", 1, 1, counter)
-
-    provider.save_ohlc.assert_called_once_with(symbol="AAPL", timeframe="1m", retries=1)
-    assert counter.value == 1
-
-
 @pytest.mark.parametrize(
     ("run_date", "last_trading_day"),
     [
@@ -164,7 +148,6 @@ def test_ohlc_window_reaches_past_a_long_weekend(
 ) -> None:
     """Ask for a trading day on the first run after three or four without one."""
     module = load_script("scripts.update_ohlc")
-    monkeypatch.delenv("OHLC_TIMEFRAME", raising=False)
     monkeypatch.setattr(module.C, "CI", False)
     provider = MagicMock(provider="alpaca")
 
@@ -183,7 +166,6 @@ def test_ohlc_worker_replaces_coin_prices_stored_a_day_early(
     """Leave one row per UTC day in a coin's file, with the price of that day."""
     module = load_script("scripts.update_ohlc")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("OHLC_TIMEFRAME", raising=False)
     monkeypatch.setattr(module.C, "CI", False)
     monkeypatch.setattr(module.C, "TEST", False)
     monkeypatch.setenv("ALPACA", "test_alpaca_key")
@@ -222,9 +204,67 @@ def test_ohlc_worker_replaces_coin_prices_stored_a_day_early(
         module.update_alpc_ohlc([], ["BTC/USD"], Counter())
 
     saved = pd.read_csv(C.PathFinder().get_ohlc_path("X%3ABTCUSD", "alpaca"))
-    expected = prices[requested[0] :]
+    expected = prices[requested[-1] :]
     assert saved[C.TIME].tolist() == [f"{day:%Y-%m-%d}" for day in expected.index]
     assert saved[C.CLOSE].tolist() == expected.tolist()
+
+
+@pytest.mark.parametrize("last_bar", ["today", "last month"])
+def test_ohlc_worker_rescales_stock_history_after_a_split(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, last_bar: str
+) -> None:
+    """Replace prices from before a split, but not without a price of the last days."""
+    module = load_script("scripts.update_ohlc")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(module.C, "CI", False)
+    monkeypatch.setattr(module.C, "TEST", False)
+    monkeypatch.setenv("ALPACA", "test_alpaca_key")
+    monkeypatch.setenv("ALPACA_SECRET", "test_alpaca_secret")
+    today = pd.Timestamp.now(C.TZ).normalize()
+    end = today if last_bar == "today" else today - pd.DateOffset(days=30)
+    midnights = pd.date_range(end=end, periods=60)
+    days = midnights.strftime(C.DATE_FMT)
+
+    def request_bars(url: str, params: dict[str, str], **kwargs: object) -> MagicMock:
+        bars = [
+            {
+                "t": f"{midnight.tz_convert('UTC'):%FT%TZ}",
+                "o": 10,
+                "h": 10,
+                "l": 10,
+                "c": 10,
+            }
+            for midnight, day in zip(midnights, days, strict=True)
+            if day >= params["start"]
+        ]
+        response = MagicMock(ok=True)
+        response.json.return_value = {"bars": {"NFLX": bars}}
+        return response
+
+    def download(key: str) -> None:
+        Path(key).parent.mkdir(parents=True, exist_ok=True)
+        rows = [f"{day},100,100,100,100" for day in days[:-1]]
+        header = ",".join([C.TIME, C.OPEN, C.HIGH, C.LOW, C.CLOSE])
+        Path(key).write_text("\n".join([header, *rows]))
+
+    counter = Counter()
+    with (
+        patch("hyperdrive.FileOps.Store") as store,
+        patch("hyperdrive.DataSource.requests.get", side_effect=request_bars),
+    ):
+        store.return_value.download_file.side_effect = download
+        store.return_value.finder = C.PathFinder()
+        module.update_alpc_ohlc(["NFLX"], [], counter)
+
+    path = C.PathFinder().get_ohlc_path("NFLX", "alpaca")
+    if last_bar == "today":
+        assert counter.value == 1
+        saved = pd.read_csv(path)
+        assert saved[C.TIME].tolist() == list(days)
+        assert set(saved[C.CLOSE]) == {10}
+    else:
+        assert counter.value == 0
+        store.return_value.upload_file.assert_not_called()
 
 
 def write_stored_ohlc(key: str) -> None:
@@ -253,7 +293,6 @@ def test_ohlc_worker_counts_an_empty_fetch_as_failed(
     """Count a symbol whose fetch returns no rows as failed, and save nothing."""
     module = load_script("scripts.update_ohlc")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("OHLC_TIMEFRAME", raising=False)
     monkeypatch.setattr(module.C, "CI", False)
     monkeypatch.setenv("ALPACA_PAPER", "test_alpaca_key")
     monkeypatch.setenv("ALPACA_PAPER_SECRET", "test_alpaca_secret")
@@ -308,7 +347,7 @@ def test_check_signal_finds_a_save_since_midnight(
         patch.object(module, "datetime") as clock,
         patch.object(module.Store, "last_modified") as last_modified,
     ):
-        clock.now.side_effect = now.astimezone
+        clock.now.side_effect = lambda tz=None: now.astimezone(tz or C.TZ)
         last_modified.return_value = datetime.fromisoformat(f"{last_save}+00:00")
         module.main()
 
@@ -644,3 +683,280 @@ class TestExecuteOrder:
 
         assert [order["validate"] for order in kraken.sent] == [True]
         assert {item.key for item in bucket.objects.all()} == before
+
+
+def test_check_signal_checks_the_whole_date_and_appends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A save on the same day number last month leaves today's check false."""
+    module = load_script("scripts.check_signal")
+    output = tmp_path / "output"
+    output.write_text("earlier=value\n")
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    now = datetime(2027, 1, 1, 2, tzinfo=UTC)
+    with (
+        patch.object(module, "datetime") as clock,
+        patch.object(module.Store, "last_modified") as last_modified,
+    ):
+        clock.now.side_effect = lambda tz=None: now.astimezone(tz or C.TZ)
+        last_modified.return_value = datetime(2026, 12, 1, 2, tzinfo=UTC)
+        module.main()
+
+    assert output.read_text() == "earlier=value\nsaved=false\n"
+
+
+def test_ohlc_rejects_bad_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject an explicit zero scope so a recovery run cannot silently omit data."""
+    module = load_script("scripts.update_ohlc")
+    monkeypatch.setenv("OHLC_STOCK_LIMIT", "0")
+
+    with pytest.raises(ValueError, match="OHLC_STOCK_LIMIT"):
+        module._limit_symbols(["AAPL"], "OHLC_STOCK_LIMIT")
+
+
+def test_ohlc_scopes_keep_first_unique_symbols(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Send each provider its configured stock and coin scope."""
+    module = load_script("scripts.update_ohlc")
+    monkeypatch.setenv("OHLC_STOCK_LIMIT", "2")
+    monkeypatch.setenv("OHLC_CRYPTO_LIMIT", "1")
+    monkeypatch.setenv("POLYGON", "sample")
+    monkeypatch.setattr(C, "CI", False)
+    with (
+        patch.object(module, "MarketData") as market,
+        patch.object(module, "Indices") as indices,
+        patch.object(module, "Polygon") as polygon,
+        patch.object(module, "AlpacaData") as alpaca,
+    ):
+        market.return_value.get_symbols.return_value = ["NVDA", "META", "META"]
+        indices.return_value.get_ndx.return_value = pd.DataFrame({C.SYMBOL: ["AAPL"]})
+        polygon.return_value.provider = "polygon"
+        alpaca.return_value.provider = "alpaca"
+        polygon_symbols, stocks, coins = module._load_symbol_scope()
+        module.update_poly_ohlc(polygon_symbols, Counter())
+        module.update_alpc_ohlc(stocks, coins, Counter())
+
+    for provider, expected in [
+        (polygon, ["META", "NVDA", "X%3ABTCUSD"]),
+        (alpaca, ["AAPL", "META", "BTC/USD"]),
+    ]:
+        requests = provider.return_value.save_ohlc.call_args_list
+        assert [request.kwargs["symbol"] for request in requests] == expected
+
+
+@pytest.mark.parametrize("ci", [True, False])
+def test_updates_remove_local_ci_files(
+    ci: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """CI cleans the real coin path even when its provider fails."""
+    module = load_script("scripts.update_ohlc")
+    monkeypatch.setattr(C, "CI", ci)
+    monkeypatch.chdir(tmp_path)
+    finder = C.PathFinder()
+    filename = finder.get_ohlc_path("X%3ABTCUSD", "alpaca")
+    finder.make_path(filename)
+    Path(filename).write_text("Time,Close\n2026-12-24,100\n")
+    source = MagicMock(provider="alpaca")
+    source.save_ohlc.side_effect = ConnectionError("offline")
+
+    with patch.object(module, "AlpacaData", return_value=source):
+        module.update_alpc_ohlc([], ["BTC/USD"], Counter())
+
+    assert Path(filename).exists() is (not ci)
+
+
+def test_ohlc_uses_one_worker_deadline() -> None:
+    """Give the second worker only the remaining time and terminate a stall."""
+    module = load_script("scripts.update_ohlc")
+    first = MagicMock(**{"is_alive.return_value": False})
+    second = MagicMock(**{"is_alive.return_value": True})
+    second.name = "polygon"
+    with patch.object(module, "monotonic", side_effect=[20, 20, 23]):
+        assert module._wait_for_processes([first, second], timeout=5) is False
+
+    first.join.assert_called_once_with(5)
+    second.join.assert_has_calls([call(2), call(5)])
+    second.terminate.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ("saved", "crashed", "exit_code"), [(19, False, 0), (0, False, 1), (20, True, 1)]
+)
+def test_ohlc_main_checks_worker_and_budget(
+    saved: int, crashed: bool, exit_code: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use both the worker exit and the count of symbols it saved."""
+    module = load_script("scripts.update_ohlc")
+    monkeypatch.setattr(C, "TEST", True)
+    worker = MagicMock(exitcode=int(crashed), **{"is_alive.return_value": False})
+    context = MagicMock(
+        **{"Value.return_value": MagicMock(value=saved), "Process.return_value": worker}
+    )
+    with (
+        patch.object(
+            module, "_load_symbol_scope", return_value=([], ["AAPL"] * 20, [])
+        ),
+        patch.object(module, "get_context", return_value=context) as get_context,
+    ):
+        assert module.main() == exit_code
+
+    get_context.assert_called_once_with("spawn")
+    worker.start.assert_called_once_with()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_spreadsheet_counts_only_completed_week(
+    dry_run: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fill past blanks from paid dividends and filled options in one week."""
+    module = load_script("scripts.update_spreadsheet")
+    monkeypatch.setattr("sys.argv", ["update_spreadsheet.py"])
+    monkeypatch.setenv("SPREADSHEET_DRY_RUN", str(dry_run).lower())
+    sheet = MagicMock()
+    sheet.get_all_records.return_value = [
+        {
+            "Date": "2026-12-25",
+            "Dividends": "",
+            "Options": "",
+            "Crypto": 0,
+            "Total": "",
+        },
+        {
+            "Date": "2026-12-26",
+            "Dividends": "",
+            "Options": "",
+            "Crypto": 0,
+            "Total": "",
+        },
+    ]
+    broker = MagicMock()
+    broker.get_dividends.return_value = [
+        {"payable_date": "2026-12-18", "amount": "7.00"},
+        {"payable_date": "2026-12-25", "amount": "70.00"},
+    ]
+    broker.get_options.return_value = [
+        {"state": state, "updated_at": day, "direction": side, "premium": amount}
+        for state, day, side, amount in (
+            ("filled", "2026-12-18", "credit", "9.00"),
+            ("filled", "2026-12-24", "debit", "2.00"),
+            ("filled", "2026-12-25", "credit", "35.00"),
+            ("cancelled", "2026-12-24", "credit", "99.00"),
+        )
+    ]
+    now = datetime(2026, 12, 26, 2, tzinfo=UTC)
+    with (
+        patch.object(module.gspread, "service_account") as gspread,
+        patch.object(module, "Robinhood", return_value=broker),
+        patch.object(module, "StakingRewards") as staking,
+        patch.object(module, "datetime") as clock,
+    ):
+        gspread.return_value.open.return_value.get_worksheet.return_value = sheet
+        clock.now.side_effect = now.astimezone
+        module.main()
+
+    staking.assert_not_called()
+    expected = [] if dry_run else [call(2, 2, 7), call(2, 3, 7)]
+    assert sheet.update_cell.call_args_list == expected
+
+
+def test_spreadsheet_leaves_unavailable_cells_blank(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty account result does not get written as a zero."""
+    module = load_script("scripts.update_spreadsheet")
+    monkeypatch.setattr("sys.argv", ["update_spreadsheet.py"])
+    monkeypatch.delenv("SPREADSHEET_DRY_RUN", raising=False)
+    sheet = MagicMock()
+    sheet.get_all_records.return_value = [
+        {"Date": "2020-01-08", "Dividends": "", "Options": 0, "Crypto": 0, "Total": ""}
+    ]
+    broker = MagicMock(
+        **{"get_dividends.return_value": [], "get_options.return_value": []}
+    )
+    with (
+        patch.object(module.gspread, "service_account") as gspread,
+        patch.object(module, "Robinhood", return_value=broker),
+    ):
+        gspread.return_value.open.return_value.get_worksheet.return_value = sheet
+        module.main()
+
+    sheet.update_cell.assert_not_called()
+
+
+@pytest.mark.parametrize("shape", ["complete", "duplicate", "missing"])
+def test_spreadsheet_prices_exact_utc_week(shape: str) -> None:
+    """Keep the UTC half-open boundary and reject duplicate or missing closes."""
+    module = load_script("scripts.update_spreadsheet")
+    window = module._window(pd.Timestamp("2026-12-25"))
+    dates = list(pd.date_range(window.start, window.end))
+    if shape == "missing":
+        dates[3] = dates[4]
+    elif shape == "duplicate":
+        dates.insert(3, dates[3])
+    prices = pd.DataFrame({C.TIME: dates, C.CLOSE: range(100, 100 + len(dates))})
+    with patch.object(module, "Polygon") as polygon:
+        polygon.return_value.get_ohlc.return_value = prices
+        if shape == "complete":
+            assert module._price_periods([window]) == {window: 103}
+        else:
+            with pytest.raises(RuntimeError, match="Incomplete ETH/USD coverage"):
+                module._price_periods([window])
+        assert polygon.return_value.get_ohlc.call_args.args[0] == C.ETH_USD
+
+
+def test_intraday_script_removes_saved_ci_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Clean up a minute file after the provider has saved it."""
+    module = load_script("scripts.update_intraday")
+    monkeypatch.setattr(C, "CI", True)
+    monkeypatch.setattr(C, "POLY_CRYPTO_SYMBOLS", [])
+    monkeypatch.setenv("POLYGON", "sample")
+    path = tmp_path / "minutes.csv"
+    path.write_text(f"{C.TIME},{C.CLOSE}\n2026-12-24 12:55,100\n")
+    with patch.object(module, "Polygon") as polygon:
+        polygon.return_value.get_symbols.return_value = ["AAPL"]
+        polygon.return_value.save_intraday.return_value = [str(path)]
+        assert module.main() == 0
+
+    polygon.return_value.save_intraday.assert_called_once_with(
+        symbol="AAPL", timeframe=C.FEW_DAYS
+    )
+    assert not path.exists()
+
+
+def test_indicator_script_fails_when_one_source_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Save the available indicators and fail the run for the missed one."""
+    monkeypatch.setattr(C, "TEST", False)
+    monkeypatch.setattr(C, "CI", False)
+    with (
+        patch("hyperdrive.DataSource.BitcoinData") as bitcoin,
+        patch("hyperdrive.DataSource.Bitview") as bitview,
+        pytest.raises(SystemExit) as failure,
+    ):
+        bitcoin.return_value.save_s2f_ratio.side_effect = ConnectionError("offline")
+        runpy.run_path("scripts/update_indicators.py", run_name="__main__")
+
+    assert failure.value.code == 1
+    bitcoin.return_value.save_diff_ribbon.assert_called_once_with(
+        timeframe="max", retries=2
+    )
+    bitview.return_value.save_sopr.assert_called_once_with(timeframe="max", retries=2)
+
+
+@pytest.mark.parametrize(
+    ("script", "provider", "save", "options"),
+    [
+        ("indices", "Indices", "save_ndx", {}),
+        ("unrate", "LaborStats", "save_unemployment_rate", {"timeframe": "2y"}),
+    ],
+)
+def test_simple_data_scripts_save(
+    script: str, provider: str, save: str, options: dict[str, str]
+) -> None:
+    """A standalone job requests and publishes the expected data."""
+    with patch(f"hyperdrive.DataSource.{provider}") as source:
+        runpy.run_path(f"scripts/update_{script}.py", run_name="__main__")
+
+    getattr(source.return_value, save).assert_called_once_with(**options)

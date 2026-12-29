@@ -186,9 +186,11 @@ class TestStore:
 
     def test_download_file(self, store: Store, s3_bucket: Any, tmp_path: Path) -> None:
         """Test a key is saved under the same relative path."""
-        store.download_file("data/symbols.csv")
-
         saved = tmp_path / "data" / "symbols.csv"
+        saved.parent.mkdir()
+        saved.write_text("old copy")
+
+        store.download_file("data/symbols.csv")
         assert saved.read_bytes() == b"Symbol,Name\nAAPL,Apple"
 
     def test_download_file_not_found(
@@ -388,3 +390,17 @@ def test_private_objects(store: Store) -> None:
     store.write_object("private\\fixture", b"old")
     store.write_object("private/fixture", "new")
     assert store.read_object("private/fixture") == b"new"
+
+
+def test_storage_uses_portable_keys(store: Store, s3_bucket: Any) -> None:
+    """Round-trip a Windows path using the same slash-delimited object key."""
+    local = Path(r"data\prices.csv")
+    store.finder.make_path(str(local))
+    local.write_bytes(b"Time,Close\n2026-12-24,100\n")
+    store.upload_file(r"data\prices.csv")
+    body = s3_bucket.Object("data/prices.csv").get()["Body"].read()
+    assert body == local.read_bytes()
+
+    local.unlink()
+    store.download_file(r"data\prices.csv")
+    assert local.read_bytes() == body

@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
 from unittest.mock import MagicMock, call, patch
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 import pandas as pd
@@ -2159,3 +2160,243 @@ class TestStandardizeSoprPath:
         assert len(diff_ribbon_path_calls) == 0, (
             "standardize_sopr should NOT call get_diff_ribbon_path"
         )
+
+
+@pytest.mark.parametrize("kind", ["dividends", "splits"])
+def test_polygon_event_requests(polygon: Any, kind: str) -> None:
+    """Request events by their effective date and keep the provider's values."""
+    start = "2024-01-01"
+    polygon.traveller.convert_dates = lambda timeframe: (start, "2024-12-31")
+    if kind == "dividends":
+        request = polygon.client.list_dividends
+        request.return_value = iter(
+            [
+                SimpleNamespace(
+                    ex_dividend_date="2024-01-02",
+                    pay_date="2024-01-22",
+                    declaration_date="2023-12-20",
+                    cash_amount=0.75,
+                )
+            ]
+        )
+        date_arg = "ex_dividend_date"
+        expected = {
+            C.EX: "2024-01-02",
+            C.PAY: "2024-01-22",
+            C.DEC: "2023-12-20",
+            C.DIV: 0.75,
+        }
+    else:
+        request = polygon.client.list_splits
+        request.return_value = iter(
+            [SimpleNamespace(execution_date="2024-01-02", split_from=1, split_to=4)]
+        )
+        date_arg = "execution_date"
+        expected = {C.EX: "2024-01-02", C.RATIO: 0.25}
+
+    assert getattr(polygon, f"get_{kind}")(symbol="AAPL", retries=1).to_dict(
+        "records"
+    ) == [expected]
+    request.assert_called_once_with(
+        "AAPL",
+        **{f"{date_arg}_gte": start},
+        order="desc",
+        sort=date_arg,
+        limit=C.POLY_MAX_LIMIT,
+    )
+
+
+def test_polygon_spaces_pages(polygon: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wait before crossing a free-tier page boundary and keep later events."""
+    steps: list[int] = []
+    monkeypatch.setattr(C, "POLY_MAX_LIMIT", 2)
+    monkeypatch.setattr("hyperdrive.DataSource.sleep", steps.append)
+    polygon.free = True
+
+    def pages() -> Generator[int, None, None]:
+        for item in (1, 2, 3):
+            steps.append(item)
+            yield item
+
+    assert polygon.paginate(pages(), lambda item: item) == [1, 2, 3]
+    assert steps == [1, 2, C.POLY_FREE_DELAY, 3]
+
+
+def test_polygon_daily_request(polygon: Any) -> None:
+    """Use adjusted daily bars for the entire window and preserve VWAP and trades."""
+    polygon.traveller.convert_dates = lambda timeframe: ("2024-03-08", "2024-03-11")
+    polygon.client.get_aggs.return_value = [polygon_bar("2024-03-08 05:00")]
+    polygon.save_ohlc(symbol="AAPL", timeframe="4d", retries=1)
+
+    polygon.client.get_aggs.assert_called_once_with(
+        "AAPL",
+        1,
+        "day",
+        from_="2024-03-08",
+        to="2024-03-11",
+        adjusted=True,
+        limit=C.POLY_MAX_AGGS_LIMIT,
+    )
+    _, rows = polygon.writer.update_csv.call_args.args
+    assert rows[[C.CLOSE, C.AVG, C.TRADES]].values.tolist() == [[103, 102, 500]]
+
+
+def test_intraday_uses_requested_date(polygon: Any) -> None:
+    """Keep the early-close bar and discard a bar outside its New York date."""
+    day = "2024-11-29"
+    polygon.traveller.dates_in_range = lambda timeframe: [day]
+    polygon.client.get_aggs.return_value = [
+        polygon_bar("2024-11-29 17:55"),
+        polygon_bar("2024-11-30 14:30"),
+    ]
+    polygon.save_intraday(symbol="AAPL", min=5, timeframe="1d", retries=1)
+
+    polygon.client.get_aggs.assert_called_once_with(
+        "AAPL",
+        5,
+        "minute",
+        from_=day,
+        to=day,
+        adjusted=True,
+        limit=C.POLY_MAX_AGGS_LIMIT,
+    )
+    filename = polygon.finder.get_intraday_path("AAPL", day)
+    assert polygon.reader.update_df.call_args_list[0].args[0] == filename
+    saved, rows = polygon.writer.update_csv.call_args.args
+    assert saved == filename
+    assert rows[C.TIME].tolist() == [pd.Timestamp(f"{day} 12:55")]
+
+
+def test_stock_pages_keep_adjusted_rows(
+    alpaca_data: Any, mock_alpaca_api: responses.RequestsMock
+) -> None:
+    """Save both pages of adjusted stock closes and send the returned cursor."""
+    url = "https://data.alpaca.markets/v2/stocks/bars"
+    first = TestAlpacaDataOHLC.alpaca_bars("second")
+    second = TestAlpacaDataOHLC.alpaca_bars()
+    second["bars"]["AAPL"][0].update(t="2024-01-03T05:00:00Z", c=104.0)
+    mock_alpaca_api.add(responses.GET, url, json=first)
+    mock_alpaca_api.add(responses.GET, url, json=second)
+    alpaca_data.traveller.convert_dates = lambda timeframe: ("2024-01-02", "2024-01-03")
+    alpaca_data.save_ohlc(symbol="AAPL", timeframe="2d", retries=1)
+
+    _, saved = alpaca_data.writer.update_csv.call_args.args
+    assert saved[C.CLOSE].tolist() == [103.0, 104.0]
+    queries = [
+        parse_qs(urlsplit(str(call.request.url)).query)
+        for call in mock_alpaca_api.calls
+    ]
+    assert queries == [
+        {
+            "symbols": ["AAPL"],
+            "timeframe": ["1D"],
+            "start": ["2024-01-02"],
+            "limit": ["10000"],
+            "adjustment": ["all"],
+        },
+        {
+            "symbols": ["AAPL"],
+            "timeframe": ["1D"],
+            "start": ["2024-01-02"],
+            "limit": ["10000"],
+            "adjustment": ["all"],
+            "page_token": ["second"],
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "value_col", "corrected"),
+    [("dividends", C.DIV, 1.5), ("splits", C.RATIO, 0.25)],
+)
+def test_save_event_merges_correction(
+    market_data: Any,
+    mock_file_ops: dict[str, MagicMock],
+    tmp_path: Path,
+    kind: str,
+    value_col: str,
+    corrected: float,
+) -> None:
+    """A corrected event replaces its old row while other dates survive."""
+    path = tmp_path / f"{kind}.csv"
+    history = f"{C.EX},{value_col}\n2024-01-02,0.5\n2024-04-02,1.0\n"
+    mock_file_ops["store"].download_file.side_effect = lambda key: Path(key).write_text(
+        history
+    )
+    setattr(market_data.finder, f"get_{kind}_path", lambda *args: str(path))
+    market_data.reader = FileReader()
+    market_data.writer = FileWriter()
+    events = pd.DataFrame({C.EX: ["2024-04-02"], value_col: [corrected]})
+    with patch.object(market_data, f"get_{kind}", return_value=events):
+        assert getattr(market_data, f"save_{kind}")(symbol="AAPL") == str(path)
+
+    assert path.read_text() == (
+        f"{C.EX},{value_col}\n2024-01-02,0.5\n2024-04-02,{corrected}\n"
+    )
+
+
+@pytest.mark.parametrize("bad_reply", ["short", "future", "invalid"])
+@responses.activate
+def test_nasdaq_rejects_incomplete_or_invalid_list(
+    market_data: Any, bad_reply: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fall back before an implausible list writes false constituent changes."""
+    monkeypatch.setattr("hyperdrive.DataSource.datetime", NewYearInUTC)
+    payload = nasdaq_ndx_payload(ndx_symbols(), updated="Dec 31, 2026")
+    if bad_reply == "short":
+        payload["data"]["totalrecords"] += 1
+    elif bad_reply == "future":
+        payload["data"]["date"] = "Jan 01, 2027"
+    else:
+        payload["data"]["data"]["rows"][-1]["symbol"] = "error: unavailable"
+    responses.add(responses.GET, TestLatestNdx.nasdaq_url, json=payload)
+    responses.add(
+        responses.GET,
+        TestLatestNdx.wikipedia_url,
+        body=wikipedia_ndx_html(ndx_symbols()),
+    )
+
+    assert market_data.get_latest_ndx(retries=1)[C.SYMBOL].tolist() == ndx_symbols()
+    assert [request.request.url for request in responses.calls] == [
+        TestLatestNdx.nasdaq_url,
+        TestLatestNdx.wikipedia_url,
+    ]
+
+
+def test_bls_requests_both_years(
+    labor_stats: Any, mock_bls_api: responses.RequestsMock
+) -> None:
+    """Request both years and save distinct unemployment months across New Year."""
+    january = datetime(2027, 1, 15, tzinfo=UTC)
+    with patch("hyperdrive.TimeMachine.datetime") as clock:
+        clock.now.side_effect = january.astimezone
+        mock_bls_api.replace(
+            responses.POST,
+            "https://api.bls.gov/publicAPI/v2/timeseries/data",
+            json={
+                "status": "REQUEST_SUCCEEDED",
+                "Results": {
+                    "series": [
+                        {
+                            "data": [
+                                {"year": "2026", "period": "M12", "value": "4.5"},
+                                {"year": "2027", "period": "M01", "value": "4.6"},
+                            ]
+                        }
+                    ]
+                },
+            },
+        )
+        labor_stats.reader = FileReader()
+        labor_stats.reader.load_csv = MagicMock(return_value=pd.DataFrame())
+        labor_stats.save_unemployment_rate(timeframe="2m", retries=1)
+
+    body = mock_bls_api.calls[0].request.body
+    params = parse_qs(body.decode() if isinstance(body, bytes) else str(body))
+    assert params["startyear"] == ["2026"]
+    assert params["endyear"] == ["2027"]
+    _, saved = labor_stats.writer.update_csv.call_args.args
+    assert saved.to_dict("list") == {
+        C.TIME: ["2026-12", "2027-01"],
+        C.UN_RATE: [4.5, 4.6],
+    }
