@@ -894,9 +894,17 @@ class TestPolygon:
                 ["2024-03-08 05:00", "2024-03-11 04:00"],
                 ["2024-03-08", "2024-03-11"],
             ),
+            # 21:00 the evening before, for a Monday in winter and a day in summer
+            (
+                "AAPL",
+                ["2026-12-07 02:00", "2027-07-07 01:00"],
+                ["2026-12-07", "2027-07-07"],
+            ),
+            # 08:00 in New York, when over-the-counter trading starts
+            ("BYDDY", ["2026-12-07 13:00"], ["2026-12-07"]),
             ("X%3ABTCUSD", ["2024-03-10 00:00"], ["2024-03-10"]),
         ],
-        ids=["stock", "crypto"],
+        ids=["stock", "stock from the evening", "over the counter", "crypto"],
     )
     def test_get_ohlc(
         self,
@@ -1049,7 +1057,7 @@ class TestMarketDataSave:
         market_data.finder.get_ohlc_path = lambda symbol, provider: str(ohlc_path)
         mock_file_ops["reader"].load_csv.return_value = SAMPLE_OHLC.copy()
         mock_file_ops["reader"].update_df.return_value = SAMPLE_OHLC.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
+        mock_file_ops["writer"].save_csv = lambda f, df: df.to_csv(f, index=False)
 
         result = market_data.save_ohlc(symbol="AAPL")
         assert result == str(ohlc_path)
@@ -1920,6 +1928,89 @@ class TestMarketDataSaveWithExistingFiles:
             "Time,Close\n2024-01-02,10.0\n2024-01-03,11.5\n2024-01-04,12.0\n"
         )
 
+    @pytest.mark.parametrize(
+        ("symbol", "closes", "first_row"),
+        [
+            ("AAPL", [2.5, 5.0, 7.5], "2024-01-02,25.0,400,25.25"),
+            ("AAPL", [10.0, 24.0, 36.0], "2024-01-02,100.0,100,101.0"),
+            ("X%3ABTCUSD", [2.5, 5.0, 7.5], "2024-01-02,100.0,100,101.0"),
+        ],
+        ids=["split", "two corrected closes", "coin"],
+    )
+    def test_save_ohlc_rescales_older_rows_after_a_split(
+        self,
+        market_data: Any,
+        store_csv: Callable[[str, str], Path],
+        symbol: str,
+        closes: list[float],
+        first_row: str,
+    ) -> None:
+        """Rows from before the window follow a split, and nothing else."""
+        rows = ["Time,Close,Vol,Avg", "2024-01-02,100.0,100,101.0"]
+        days = ["2024-01-03", "2024-01-04", "2024-01-05"]
+        rows += [
+            f"{day},{close},100,{close}"
+            for day, close in zip(days, [10.0, 20.0, 30.0], strict=True)
+        ]
+        path = store_csv("get_ohlc_path", "\n".join(rows))
+        market_data.get_ohlc = lambda **kwargs: pd.DataFrame(
+            {C.TIME: pd.to_datetime(days), C.CLOSE: closes, C.VOL: 400, C.AVG: closes}
+        )
+
+        market_data.save_ohlc(symbol=symbol)
+
+        saved = path.read_text().splitlines()
+        assert saved[1] == first_row
+        assert [float(row.split(",")[1]) for row in saved[2:]] == closes
+
+    @pytest.mark.parametrize(
+        ("provider", "symbol", "days"),
+        [
+            ("alpaca_data", "AAPL", ["2024-01-02", "2024-01-04"]),
+            ("polygon", "AAPL", ["2024-01-02", "2024-01-04"]),
+            ("alpaca_data", "BTC/USD", ["2024-01-02", "2024-01-03", "2024-01-04"]),
+            ("polygon", "X%3ABTCUSD", ["2024-01-02", "2024-01-03", "2024-01-04"]),
+        ],
+    )
+    def test_save_ohlc_drops_a_stock_day_without_a_bar(
+        self,
+        request: pytest.FixtureRequest,
+        store_csv: Callable[[str, str], Path],
+        market_data: Any,
+        provider: str,
+        symbol: str,
+        days: list[str],
+    ) -> None:
+        """A closed day leaves a stock's file, and a coin's file keeps every day."""
+        source = request.getfixturevalue(provider)
+        path = store_csv(
+            "get_ohlc_path",
+            "Time,Open,High,Low,Close,Vol\n"
+            "2024-01-02,1.0,1.0,1.0,1.0,1\n"
+            "2024-01-03,9.0,9.0,9.0,9.0,0\n"
+            "2024-01-04,1.0,1.0,1.0,1.0,1\n",
+        )
+        source.finder = market_data.finder
+        source.reader, source.writer = market_data.reader, market_data.writer
+        bars = [
+            {"t": f"{day}T05:00:00Z", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1}
+            for day in ("2024-01-02", "2024-01-04")
+        ]
+        response = MagicMock(ok=True)
+        response.json.return_value = {"bars": {symbol: bars}}
+        if provider == "polygon":
+            source.client.get_aggs.return_value = [
+                polygon_bar("2024-01-02 05:00"),
+                polygon_bar("2024-01-04 05:00"),
+            ]
+
+        with patch("hyperdrive.DataSource.requests.get", return_value=response):
+            source.save_ohlc(symbol=symbol, retries=1)
+            fetched = source.get_ohlc(symbol=symbol, retries=1)
+
+        assert fetched[C.TIME].dt.strftime(C.DATE_FMT).tolist() == days
+        assert pd.read_csv(path)[C.TIME].tolist() == days
+
     def test_save_intraday_with_existing_file(
         self, market_data: Any, store_csv: Callable[[str, str], Path]
     ) -> None:
@@ -2083,7 +2174,7 @@ class TestAlpacaDataCryptoOHLC:
         alpaca_data.get_ohlc = get_ohlc
         mock_file_ops["reader"].load_csv.return_value = SAMPLE_OHLC.copy()
         mock_file_ops["reader"].update_df.return_value = SAMPLE_OHLC.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
+        mock_file_ops["writer"].save_csv = lambda f, df: df.to_csv(f, index=False)
 
         alpaca_data.save_ohlc(symbol="BTC/USD")
 
@@ -2117,7 +2208,7 @@ class TestAlpacaDataCryptoOHLC:
         alpaca_data.get_ohlc = get_ohlc
         mock_file_ops["reader"].load_csv.return_value = SAMPLE_OHLC.copy()
         mock_file_ops["reader"].update_df.return_value = SAMPLE_OHLC.copy()
-        mock_file_ops["writer"].update_csv = lambda f, df: df.to_csv(f, index=False)
+        mock_file_ops["writer"].save_csv = lambda f, df: df.to_csv(f, index=False)
 
         alpaca_data.save_ohlc(symbol="AAPL")
 
@@ -2237,7 +2328,7 @@ def test_polygon_daily_request(polygon: Any) -> None:
         adjusted=True,
         limit=C.POLY_MAX_AGGS_LIMIT,
     )
-    _, rows = polygon.writer.update_csv.call_args.args
+    _, rows = polygon.writer.save_csv.call_args.args
     assert rows[[C.CLOSE, C.AVG, C.TRADES]].values.tolist() == [[103, 102, 500]]
 
 
@@ -2280,7 +2371,7 @@ def test_stock_pages_keep_adjusted_rows(
     alpaca_data.traveller.convert_dates = lambda timeframe: ("2024-01-02", "2024-01-03")
     alpaca_data.save_ohlc(symbol="AAPL", timeframe="2d", retries=1)
 
-    _, saved = alpaca_data.writer.update_csv.call_args.args
+    _, saved = alpaca_data.writer.save_csv.call_args.args
     assert saved[C.CLOSE].tolist() == [103.0, 104.0]
     queries = [
         parse_qs(urlsplit(str(call.request.url)).query)
