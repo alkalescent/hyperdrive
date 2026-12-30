@@ -915,6 +915,7 @@ class TestPolygon:
         dates: list[str],
     ) -> None:
         """Test stock bars are dated in New York and crypto bars in UTC."""
+        polygon.traveller.convert_dates = lambda timeframe: ("2024-01-01", "2027-12-31")
         mock_polygon_client.get_aggs.return_value = [
             polygon_bar(utc_time) for utc_time in utc_times
         ]
@@ -2330,6 +2331,19 @@ def test_polygon_daily_request(polygon: Any) -> None:
     )
     _, rows = polygon.writer.save_csv.call_args.args
     assert rows[[C.CLOSE, C.AVG, C.TRADES]].values.tolist() == [[103, 102, 500]]
+
+
+def test_polygon_leaves_out_the_unfinished_day(polygon: Any) -> None:
+    """A bar that starts on the window's last evening is today's, and not finished."""
+    polygon.traveller.convert_dates = lambda timeframe: ("2026-12-28", "2026-12-29")
+    polygon.client.get_aggs.return_value = [
+        polygon_bar("2026-12-29 02:00"),  # 21:00 on 12-28 starts the bar of 12-29.
+        polygon_bar("2026-12-30 02:00"),  # 21:00 on 12-29 starts today's bar.
+    ]
+
+    df = polygon.get_ohlc(symbol="AAPL", timeframe="2d", retries=1)
+
+    assert df[C.TIME].tolist() == [pd.Timestamp("2026-12-29")]
 
 
 def test_intraday_uses_requested_date(polygon: Any) -> None:

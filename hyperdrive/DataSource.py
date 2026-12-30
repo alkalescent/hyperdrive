@@ -1272,6 +1272,10 @@ class Polygon(MarketData):
                 days = days.dt.tz_localize(None) + pd.Timedelta(hours=4)
             # A stored day has no time, so a bar with one would not replace it.
             days = days.dt.normalize()
+            if not is_crypto:
+                # The window's last evening starts the next bar, which is unfinished.
+                done = (days <= pd.Timestamp(formatted_end)).to_numpy()
+                df, days = df[done], days[done]
             df["date"] = days
             df = self.standardize_ohlc(symbol, df)
             if not is_crypto:
