@@ -84,8 +84,9 @@ collaborator constructed inside a method instead of `__init__` cannot be retarge
 ### Injectable Credentials
 
 Secrets are constructor parameters with an environment fallback, resolved at construction:
-`Polygon(token=os.environ.get("POLYGON"), free=True)`, and `Robinhood(usr=None, ...)` resolving
-`usr or os.environ["RH_USERNAME"]`. Do not reach into `os.environ` from deep inside a method.
+`Polygon(token=None, free=True)` resolving `token or os.environ.get("POLYGON")`, and
+`Robinhood(usr=None, ...)` resolving `usr or os.environ["RH_USERNAME"]`. Do not reach into
+`os.environ` from deep inside a method.
 
 ### Failure Budgets
 
@@ -95,8 +96,7 @@ are counted in a `multiprocessing.Value`, CI-local files are cleaned up in `fina
 ends with
 
 ```python
-if counter.value / total < 0.95:
-    exit(1)
+return 0 if success_rate >= C.SCRIPT_FAILURE_THRESHOLD else 1
 ```
 
 One bad symbol never aborts the run. A bad day still turns the build red. Pick an explicit floor for
@@ -117,7 +117,7 @@ intact when adding or retiming a workflow.
 ### Test Layout
 
 One test file per module, an exact 1:1 mapping. A new module arrives with its test file in the same
-change. Tests namespace their fixtures by `RUN_ID` so parallel CI runs cannot collide.
+change.
 
 ### Raising The Bar Incrementally
 
@@ -180,18 +180,18 @@ and `🧼 chore(lint): improvements 🧼 (#263)`.
 
 ## Project Structure
 
-- `hyperdrive/` — core library modules (Exchange, DataSource, FileOps, Storage, Calculus, Precognition, TimeMachine, etc.)
-- `tests/unit/` — pytest unit tests (mocked S3 via moto, mocked APIs via responses)
-- `tests/integration/` — integration tests (require real API credentials, marked `@pytest.mark.integration`)
-- `tests/smoke.py` — smoke tests for import validation
-- `scripts/` — utility scripts (QR codes, etc.)
-- `pyproject.toml` — project config, dependencies, and tool settings
-- `Makefile` — build/test/lint commands
+- `hyperdrive/`: core library modules (Exchange, DataSource, FileOps, Storage, Calculus, Precognition, TimeMachine, etc.)
+- `tests/unit/`: pytest unit tests (mocked S3 via moto, mocked APIs via responses)
+- `tests/integration/`: integration tests (require real API credentials, marked `@pytest.mark.integration`)
+- `tests/smoke.py`: smoke tests for import validation
+- `scripts/`: utility scripts (QR codes, etc.)
+- `pyproject.toml`: project config, dependencies, and tool settings
+- `Makefile`: build/test/lint commands
 
 ## Key Conventions
 
 - **Package manager**: `uv` (all commands run via `uv run`)
-- **Type checker**: `ty` (astral, not mypy) — `invalid-assignment` is set to `warn` for tests
+- **Type checker**: `ty` (astral, not mypy), with `invalid-assignment` set to `warn` for tests
 - **Linter/Formatter**: `ruff`
 - **Test runner**: `pytest` with `pytest-xdist` (`-n auto`) and `pytest-cov`
 - **Python version**: 3.11
