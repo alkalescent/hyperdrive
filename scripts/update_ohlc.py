@@ -20,6 +20,9 @@ ALPACA_CRYPTO_TIMEFRAME = "2y"
 # the last days replaced, the older rows keep their old scale, and the split looks
 # like a price jump.
 ALPACA_STOCK_TIMEFRAME = "max"
+# The same for Polygon, in one request a symbol. Its free plan has the last two years,
+# and save_ohlc rescales the rows from before this window.
+POLYGON_STOCK_TIMEFRAME = "700d"
 
 
 def _limit_symbols(symbols: list[str], env_name: str) -> list[str]:
@@ -74,14 +77,16 @@ def _update_symbol(
     started = monotonic()
     print(f"{label}: starting", flush=True)
     try:
-        if timeframe != DEFAULT_TIMEFRAME:
-            # A long history would hide that the last days are missing.
-            source.get_ohlc(symbol=api_symbol, timeframe=DEFAULT_TIMEFRAME, retries=1)
         source.save_ohlc(
             symbol=api_symbol,
             timeframe=timeframe,
             retries=1,
         )
+        # A long history would hide that the last days are missing.
+        filename = PathFinder().get_ohlc_path(storage_symbol, source.provider)
+        saved = source.reader.load_csv(filename)
+        if source.reader.data_in_timeframe(saved, C.TIME, DEFAULT_TIMEFRAME).empty:
+            raise ValueError(f"no price since {saved[C.TIME].iloc[-1]:%Y-%m-%d}")
         with counter.get_lock():
             counter.value += 1
         elapsed = monotonic() - started
@@ -98,7 +103,9 @@ def update_poly_ohlc(symbols: list[str], counter: Any) -> None:
     polygon = Polygon(os.environ["POLYGON"])
     total = len(symbols)
     for index, symbol in enumerate(symbols, start=1):
-        _update_symbol(polygon, symbol, symbol, index, total, counter)
+        is_crypto = symbol in C.POLY_CRYPTO_SYMBOLS
+        timeframe = DEFAULT_TIMEFRAME if is_crypto else POLYGON_STOCK_TIMEFRAME
+        _update_symbol(polygon, symbol, symbol, index, total, counter, timeframe)
 
 
 def update_alpc_ohlc(

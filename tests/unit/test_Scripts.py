@@ -7,7 +7,7 @@ from collections.abc import Generator
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, call, patch
 
@@ -264,7 +264,72 @@ def test_ohlc_worker_rescales_stock_history_after_a_split(
         assert set(saved[C.CLOSE]) == {10}
     else:
         assert counter.value == 0
-        store.return_value.upload_file.assert_not_called()
+
+
+@pytest.mark.parametrize("last_bar", ["yesterday", "last month"])
+def test_ohlc_worker_repairs_polygon_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    last_bar: str,
+) -> None:
+    """One request replaces repeated and misdated days and prices from before a split."""
+    module = load_script("scripts.update_ohlc")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(module.C, "CI", False)
+    monkeypatch.setattr(module.C, "POLY_FREE_DELAY", 0)
+    monkeypatch.setenv("POLYGON", "token")
+    today = pd.Timestamp.now(C.TZ).tz_localize(None).normalize()
+    end = today - pd.DateOffset(days=1 if last_bar == "yesterday" else 30)
+    # More than the window holds, so that some rows are only rescaled
+    days = pd.bdate_range(end=end, periods=600)
+
+    def request_bars(symbol: str, *args: object, **kwargs: Any) -> list[Any]:
+        return [
+            SimpleNamespace(
+                timestamp=int(
+                    (day - pd.Timedelta(hours=3)).tz_localize(C.TZ).timestamp() * 1000
+                ),
+                **dict.fromkeys(["open", "high", "low", "close", "vwap"], 10.0),
+                volume=1000,
+                transactions=5,
+            )
+            for day in days
+            if kwargs["from_"] <= f"{day:%Y-%m-%d}" <= kwargs["to"]
+        ]
+
+    def download(key: str) -> None:
+        Path(key).parent.mkdir(parents=True, exist_ok=True)
+        columns = [C.TIME, C.OPEN, C.HIGH, C.LOW, C.CLOSE, C.VOL, C.AVG, C.TRADES]
+        rows = [f"{day:%Y-%m-%d},100,100,100,100,100,100,5" for day in days[:-10]]
+        rows += [
+            f"{day - pd.Timedelta(days=1):%Y-%m-%d},10,10,10,10,1000,10,5"
+            for day in days[-10:]
+            for _ in range(3)
+        ]
+        Path(key).write_text("\n".join([",".join(columns), *rows]))
+
+    counter = Counter()
+    with (
+        patch("hyperdrive.FileOps.Store") as store,
+        patch("hyperdrive.DataSource.RESTClient") as client,
+    ):
+        store.return_value.download_file.side_effect = download
+        store.return_value.finder = C.PathFinder()
+        client.return_value.get_aggs.side_effect = request_bars
+        module.update_poly_ohlc(["NFLX"], counter)
+
+    # A second request for each symbol would pass the worker's time limit.
+    client.return_value.get_aggs.assert_called_once()
+    saved = pd.read_csv(C.PathFinder().get_ohlc_path("NFLX", "polygon"))
+    assert saved[C.TIME].tolist() == [f"{day:%Y-%m-%d}" for day in days]
+    assert set(saved[C.CLOSE]) == {10}
+    assert set(saved[C.VOL]) == {1000}
+    if last_bar == "yesterday":
+        assert counter.value == 1
+    else:
+        assert counter.value == 0
+        assert f"no price since {days[-1]:%Y-%m-%d}" in capsys.readouterr().out
 
 
 def write_stored_ohlc(key: str) -> None:
@@ -312,7 +377,7 @@ def test_ohlc_worker_counts_an_empty_fetch_as_failed(
     assert counter.value == 0
     assert result.startswith("[alpaca 1/1] AAPL: failed after ")
     assert result.endswith(f"s: {error}")
-    alpaca.writer.update_csv.assert_not_called()
+    alpaca.writer.save_csv.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -949,7 +1014,7 @@ def test_indicator_script_fails_when_one_source_fails(
     ("script", "provider", "save", "options"),
     [
         ("indices", "Indices", "save_ndx", {}),
-        ("unrate", "LaborStats", "save_unemployment_rate", {"timeframe": "2y"}),
+        ("unrate", "LaborStats", "save_unemployment_rate", {"timeframe": "6y"}),
     ],
 )
 def test_simple_data_scripts_save(

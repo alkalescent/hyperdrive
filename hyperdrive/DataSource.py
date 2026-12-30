@@ -347,13 +347,72 @@ class MarketData:
         if os.path.exists(filename):
             os.remove(filename)
         fetched = self.get_ohlc(**kwargs)
+        stored = self.reader.load_csv(filename)
         df = self.reader.update_df(
             filename, fetched, C.TIME, C.DATE_FMT, missing_ok=False
         )
-        self.writer.update_csv(filename, df)
+        if not storage_symbol.startswith("X%3A"):
+            df = self._repair_stock(df, fetched, stored)
+        # update_csv would refuse a repaired file, which can have fewer rows.
+        self.writer.save_csv(filename, df)
         if os.path.exists(filename):
             return filename
         return None
+
+    @staticmethod
+    def _drop_unreturned(df: pd.DataFrame, days: pd.Series) -> pd.DataFrame:
+        """Drop stored rows of days that the source left out of its answer.
+
+        Args:
+            df: Fetched rows merged with the stored ones.
+            days: The days that the source returned.
+
+        Returns:
+            The rows without those between the first and last returned day that
+            the source did not return, since a stock had no trading on such a day.
+        """
+        inside = df[C.TIME].between(days.min(), days.max())
+        return df[~inside | df[C.TIME].isin(days)]
+
+    @staticmethod
+    def _repair_stock(
+        df: pd.DataFrame, fetched: pd.DataFrame, stored: pd.DataFrame
+    ) -> pd.DataFrame:
+        """Make the stored rows of a stock agree with the fetched ones.
+
+        Args:
+            df: The stored rows with the fetched ones in place of their days.
+            fetched: The rows from get_ohlc, with the stored rows it kept.
+            stored: The rows of the file before this update.
+
+        Returns:
+            The rows without those that get_ohlc dropped. The rows from before the
+            fetched ones have the scale of the source, which changes with a split.
+        """
+        days = pd.DatetimeIndex(pd.to_datetime(fetched[C.TIME]))
+        times = pd.to_datetime(df[C.TIME])
+        df = df[(times < days.min()) | times.isin(days)].copy()
+        older = times[df.index] < days.min()
+        if not older.any():
+            return df
+
+        after = pd.Series(fetched[C.CLOSE].to_numpy(), index=days)
+        before = pd.Series(
+            stored[C.CLOSE].to_numpy(), index=pd.to_datetime(stored[C.TIME])
+        )
+        after, before = (s[~s.index.duplicated()] for s in (after, before))
+        ratios = (after / before).dropna().iloc[:5]
+        scale = ratios.median()
+        # A split moves all of them alike, and a corrected close moves alone.
+        alike = len(ratios) > 2 and ((ratios / scale - 1).abs() < 0.01).all()
+        if alike and abs(scale - 1) > 0.005:
+            prices = [
+                col for col in [C.OPEN, C.HIGH, C.LOW, C.CLOSE, C.AVG] if col in df
+            ]
+            df.loc[older, prices] = (df.loc[older, prices] * scale).round(6)
+            if C.VOL in df:
+                df.loc[older, C.VOL] = (df.loc[older, C.VOL] / scale).round()
+        return df
 
     def get_intraday(
         self,
@@ -1014,11 +1073,17 @@ class AlpacaData(MarketData):
             df = df.rename(columns=columns)
             # The day of a coin starts at midnight UTC, that of a stock in New York.
             zone = "UTC" if is_crypto else C.TZ
-            df["date"] = (
-                pd.to_datetime(df["date"]).dt.tz_convert(zone).dt.tz_localize(None)
+            days = (
+                pd.to_datetime(df["date"])
+                .dt.tz_convert(zone)
+                .dt.tz_localize(None)
+                .dt.normalize()
             )
+            df["date"] = days
             storage_symbol = C.ALPC_TO_POLY_CRYPTO.get(symbol, symbol)
             df = self.standardize_ohlc(storage_symbol, df)
+            if not is_crypto:
+                df = self._drop_unreturned(df, days)
             return self.reader.data_in_timeframe(df, C.TIME, timeframe)
 
         return self.try_again(
@@ -1199,16 +1264,22 @@ class Polygon(MarketData):
             raw = [vars(item) for item in response]
             columns = {"timestamp": "date", "vwap": "average", "transactions": "trades"}
             df = pd.DataFrame(raw).rename(columns=columns)
-            if is_crypto:
-                df["date"] = pd.to_datetime(df["date"], unit="ms")
-            else:
-                df["date"] = (
-                    pd.to_datetime(df["date"], unit="ms")
-                    .dt.tz_localize("UTC")
-                    .dt.tz_convert(C.TZ)
-                    .dt.tz_localize(None)
-                )
+            days = pd.to_datetime(df["date"], unit="ms")
+            if not is_crypto:
+                # A trading day ends at 20:00 in New York. Since 2026-12-07 its bar
+                # starts at 21:00 the evening before, and at midnight until then.
+                days = days.dt.tz_localize("UTC").dt.tz_convert(C.TZ)
+                days = days.dt.tz_localize(None) + pd.Timedelta(hours=4)
+            # A stored day has no time, so a bar with one would not replace it.
+            days = days.dt.normalize()
+            if not is_crypto:
+                # The window's last evening starts the next bar, which is unfinished.
+                done = (days <= pd.Timestamp(formatted_end)).to_numpy()
+                df, days = df[done], days[done]
+            df["date"] = days
             df = self.standardize_ohlc(symbol, df)
+            if not is_crypto:
+                df = self._drop_unreturned(df, days)
             return self.reader.data_in_timeframe(df, C.TIME, timeframe)
 
         return self.try_again(
