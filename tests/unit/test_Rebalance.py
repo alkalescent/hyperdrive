@@ -3,12 +3,14 @@ import sys
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
+from random import Random
 from typing import Any
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlparse
 
+import order_reference
 import pytest
 
 from hyperdrive import Constants as C
@@ -1217,6 +1219,181 @@ def test_sale_respects_available_and_increment() -> None:
     store.write_object(FINDER.get_target_path(), target('{"AAA":0}'))
     Rebalance(store, broker).trade(broker.now)
     assert broker.sent == [("AAA", C.SELL, {"quantity": D("1.1")})]
+
+
+@pytest.mark.parametrize(
+    ("quantity", "value"), [("3", "10"), ("0.7", "10"), ("6", "1"), ("0.000007", "1")]
+)
+def test_full_sale_leaves_nothing(quantity: str, value: str) -> None:
+    """Sell every share, though the price per share has no finite decimal."""
+    store, broker = Bucket(), Broker()
+    broker.positions["AAA"] = TradeHolding(D(quantity), D(quantity), D(value))
+    store.write_object(FINDER.get_target_path(), target('{"AAA":0}'))
+    Rebalance(store, broker).trade(broker.now)
+    assert broker.sent == [("AAA", C.SELL, {"quantity": D(quantity)})]
+
+
+class MadeUpBroker(Broker):
+    """Fill each order of a made-up account at its value."""
+
+    def __init__(self, account: dict[str, Any], is_open: bool, close: datetime) -> None:
+        """Open the account."""
+        super().__init__()
+        self.assets = account["assets"]
+        self.cash = D(account["cash"])
+        self.unrelated = account["foreign_orders"]
+        self.clock = (NOW, is_open, close)
+        self.positions = {
+            symbol: TradeHolding(**{key: D(value) for key, value in entry.items()})
+            for symbol, entry in account["holdings"].items()
+        }
+        self.get_trade_balance = Mock(
+            side_effect=lambda: TradeBalance(D(account["equity"]), self.cash)
+        )
+        self.get_trade_ask = Mock(
+            side_effect=lambda symbol, *_: D(self.assets[symbol]["ask"])
+        )
+        self.settle_trade = Mock(side_effect=lambda order: order)
+
+    def market_clock(self) -> tuple[datetime, bool, datetime]:
+        """Report the made-up session."""
+        return self.clock
+
+    def asset(self, symbol: str) -> TradeAsset:
+        """Return the made-up constraints."""
+        asset = self.assets[symbol]
+        return TradeAsset(
+            asset["fractional"],
+            asset["crypto"],
+            D(asset["quantity_step"]),
+            D(asset["minimum_quantity"]),
+        )
+
+    def submit_trade(
+        self, symbol: str, side: str, client_id: str, **size: Any
+    ) -> TradeOrder:
+        """Fill the whole order."""
+        self.sent.append((symbol, side, size))
+        old = self.positions.pop(symbol, TradeHolding(D(0), D(0), D(0)))
+        if side == C.SELL:
+            quantity = -size["quantity"]
+            value = quantity * old.value / old.quantity
+        else:
+            value = size.get("amount") or size["quantity"] * size["limit_price"]
+            quantity = value / D(self.assets[symbol]["ask"])
+        self.cash -= value
+        if old.quantity + quantity:
+            self.positions[symbol] = TradeHolding(
+                old.quantity + quantity, old.available + quantity, old.value + value
+            )
+        order = TradeOrder(client_id, client_id, "filled", D(0), None)
+        self.orders[client_id] = order
+        return order
+
+
+def made_up_account(random: Random) -> tuple[bytes, bool, datetime, dict[str, Any]]:
+    """Return a target, whether the market is open, its close, and an account."""
+    symbols = random.sample(
+        ["AAA", "BBB", "CC.B", "DD", "BTC/USD", "ETH/USD"], random.randint(0, 6)
+    )
+    equity = D(random.choice([100, 1000, 25000])) + D(random.randint(0, 9999)) / 10000
+    parts = [random.choice([0, random.randint(1, 1000)]) for _ in symbols]
+    whole = D(sum(parts) or 1) / random.choice([D(1), D("0.9"), D("0.5")])
+    step = D(1).scaleb(-random.choice([2, 4, 12]))
+    weights = {
+        symbol: (part / whole).quantize(step, ROUND_DOWN)
+        for symbol, part in zip(symbols, parts, strict=True)
+    }
+    assets: dict[str, dict[str, Any]] = {}
+    holdings: dict[str, dict[str, str]] = {}
+    cash = equity
+    for symbol, weight in weights.items():
+        crypto = "/" in symbol
+        ask = D(random.choice(["0.4321", "3.217", "57.13", "212.055", "64000.12"]))
+        assets[symbol] = {
+            "fractional": crypto or random.random() < 0.7,
+            "crypto": crypto,
+            "quantity_step": random.choice(
+                ["0.000000001", "0.00001", "1"][: 3 - crypto]
+            ),
+            "minimum_quantity": random.choice(["0", "0.0001", "0.01"])
+            if crypto
+            else "0",
+            "ask": str(ask),
+        }
+        near = equity * weight + random.choice(
+            [D(1), D(-1), D("0.99"), D("-0.999"), D(0)]
+        )
+        far = equity * random.randint(1, 60) / 100
+        value = random.choice([D(0), near, far]).quantize(D("0.0001"))
+        if value > 0:
+            quantity = (value / ask).quantize(D("0.000001")) or D("0.000001")
+            available = quantity / random.choice([1, 1, 1, 2])
+            holdings[symbol] = {
+                "quantity": str(quantity),
+                "available": str(available),
+                "value": str(value),
+            }
+            cash -= value
+    if random.random() < 0.06:
+        holdings["OLD"] = {"quantity": "3", "available": "3", "value": "30"}
+    age = random.choice(
+        [timedelta(hours=18)] * 12
+        + [
+            timedelta(days=days, seconds=second)
+            for days, second in ((5, 0), (5, 1), (0, -1))
+        ]
+    )
+    body = target(
+        "{"
+        + ",".join(f'"{symbol}":{weight:f}' for symbol, weight in weights.items())
+        + "}",
+        NOW - age,
+    )
+    if random.random() < 0.05:
+        body = body.replace(
+            *random.choice(
+                [
+                    (b'"fake"', b'" "'),
+                    (b'"id"', b'"weights":{},"id"'),
+                    (b"+00:00", b"+01:00"),
+                    (b"+00:00", b""),
+                    (b'"weights":{', b'"weights":{"aa":0,'),
+                    (b'"weights":{', b'"weights":{"Q":1e-40,"R":1,'),
+                    (b'"weights":{', b'"weights":{"Q":-0.1,'),
+                ]
+            )
+        )
+    close = NOW + timedelta(seconds=random.choice([9000] * 12 + [60, 61]))
+    account = {
+        "equity": str(equity),
+        "cash": str(random.choice([cash, cash, cash - equity / 100, D(0)])),
+        "foreign_orders": random.random() < 0.03,
+        "holdings": holdings,
+        "assets": assets,
+    }
+    return body, random.random() > 0.04, close, account
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_orders_match_second_calculator(seed: int) -> None:
+    """Send the orders that an independent calculator works out from the rules."""
+    random, orders = Random(seed), 0
+    for _ in range(1000):
+        body, is_open, close, account = made_up_account(random)
+        expected = order_reference.plan(body, NOW, is_open, close, account)
+        store, broker = Bucket(), MadeUpBroker(account, is_open, close)
+        store.write_object(FINDER.get_target_path(), body)
+        failed = False
+        try:
+            Rebalance(store, broker).trade(NOW)
+        except ValueError:
+            failed = True
+        assert broker.sent == expected.orders, (body, is_open, close, account)
+        orders += len(broker.sent)
+        if broker.sent or expected.error:
+            assert failed == (expected.error is not None), (body, account)
+    assert orders > 500
 
 
 def test_buy_keeps_cash_reserve() -> None:

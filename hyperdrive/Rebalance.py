@@ -381,12 +381,12 @@ class Rebalance:
         if side == C.SELL:
             if not holding or value <= desired:
                 return {}, False
-            price = value / holding.quantity
-            units = (
-                min(holding.available, (value - desired) / price) / asset.quantity_step
-            )
+            # No rounded price: it left a tiny rest of a full sale behind
+            excess = holding.quantity * (value - desired) / value
+            units = min(holding.available, excess) / asset.quantity_step
             qty = units.to_integral_value(rounding=ROUND_DOWN) * asset.quantity_step
-            if qty >= asset.minimum_quantity and qty * price >= C.ALPACA_MIN_ORDER:
+            worth = qty * value / holding.quantity
+            if qty >= asset.minimum_quantity and worth >= C.ALPACA_MIN_ORDER:
                 return {"quantity": qty}, False
             return {}, False
 

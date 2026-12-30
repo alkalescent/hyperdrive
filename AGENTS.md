@@ -149,6 +149,24 @@ These thresholds are ratchets. They encode the current state and move up over ti
 coverage gate predates the refactor rather than arriving with it. Raise a threshold when the code
 clears it. Never lower one to make a change pass.
 
+## Order Code Changes
+
+A fault in the code that sizes, sends, or records an order can cost real money without an error. A
+change to `Rebalance.py`, `OrderGuard.py`, `Broker.py`, the trading methods of `Exchange.py`,
+`PrivateRun.py`, or `scripts/execute_order.py` needs all of these before it merges:
+
+- **Blind Checklist**: two AI models from different providers, neither the author, each list from the
+  written rules alone what the change must hold and how it could lose money. They do not see the
+  change. The pull request answers every point.
+- **Second Calculator**: `tests/order_reference.py` works out the orders of `Rebalance.py` again,
+  written from its rules by a model that had not seen the code. A changed rule is written there by
+  someone who has not seen the change. Both must send the same orders for the same made-up accounts.
+- **Known Answers**: accounts worked by hand still give the same orders. Planted faults (a swapped
+  side, an order sent twice, an old target, a holding left out) are each caught by a test.
+- **Recorded Inputs**: a test's account, prices, and orders are never changed to make it pass. The pull
+  request names every such change, with the reason.
+- **Made-Up Accounts Only**: tests, reviews, and pull requests hold no real balance, holding, or order.
+
 ## Running Checks Locally
 
 ```bash
@@ -184,6 +202,7 @@ and `🧼 chore(lint): improvements 🧼 (#263)`.
 - `tests/unit/`: pytest unit tests (mocked S3 via moto, mocked APIs via responses)
 - `tests/integration/`: integration tests (require real API credentials, marked `@pytest.mark.integration`)
 - `tests/smoke.py`: smoke tests for import validation
+- `tests/order_reference.py`: the second calculator of the order code (see Order Code Changes)
 - `scripts/`: utility scripts (QR codes, etc.)
 - `pyproject.toml`: project config, dependencies, and tool settings
 - `Makefile`: build/test/lint commands
