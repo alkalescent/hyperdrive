@@ -1,4 +1,4 @@
-# Private runtime
+# Private Runtime
 
 Some jobs can run code from a private repository in place of the files in
 `encrypted/`. Two settings turn this on:
@@ -16,13 +16,13 @@ Some jobs can run code from a private repository in place of the files in
 | `optimize_portfolio` | `optimize.yml`  | the encrypted script     |
 | `predict_signal`     | `predict.yml`   | the encrypted script     |
 
-## Each run
+## Each Run
 
 `scripts/run_private.py NAME` clones the latest commit of the default branch
 into a temporary folder and starts `runtime/NAME.py` with the repository's root
 as working folder and import path. Whatever is merged there runs next, so test
 it first. The clone uses a token that reads this one repository. It is revoked
-before the script starts.
+before the script starts, or ends by itself after an hour if that fails.
 
 The script gets the settings of its workflow step, except the App's key, the
 live account's keys and the files that pass values to later steps (`WITHHELD` in
@@ -35,8 +35,8 @@ failed. The commit and all output of the script are saved in the bucket under
 `private/logs/`. The files a script saves belong in the bucket's `private/`
 folder too.
 
-A failed script fails its run. `forward` comes after the signal and the order, so
-its failure stops neither.
+A failed script fails its run, and so does a log that cannot be saved.
+`forward` comes after the signal and the order, so its failure stops neither.
 
 ## Rebalance
 
@@ -59,9 +59,9 @@ Use the decision's Eastern session date as the `id` and a UTC `time`. A failed
 run can call the script again for the same session. Keep the same `time` when
 returning the same allocation and emit a target only while it can still trade.
 The weights add up to at most 1. What they leave stays in cash. Every holding
-must be covered, including one carried over from the previous allocation at
-zero. A target is used while it is at most five days old, and only once.
-The runner reserves the `replaces` field for tracking missed allocations.
+must be covered, unless the last target named it (see below). A target is used
+while it is at most five days old, and only once. The runner reserves the
+`replaces` field for tracking missed allocations.
 
 A run while the market is open brings the account to the latest target. It sells
 first, waits up to a minute for the proceeds, buys with the cash that is there, and

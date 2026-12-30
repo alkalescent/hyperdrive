@@ -6,7 +6,7 @@
 [![Release](https://github.com/alkalescent/hyperdrive/actions/workflows/release.yml/badge.svg)](https://github.com/alkalescent/hyperdrive/actions/workflows/release.yml)
 [![Pull Request](https://github.com/alkalescent/hyperdrive/actions/workflows/pr.yml/badge.svg)](https://github.com/alkalescent/hyperdrive/actions/workflows/pr.yml)
 [![PyPI version](https://badge.fury.io/py/hyperdrive.svg)](https://pypi.org/project/hyperdrive/)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Downloads](https://static.pepy.tech/personalized-badge/hyperdrive?period=total&units=international_system&left_color=red&right_color=red&left_text=downloads)](https://pepy.tech/project/hyperdrive)
 
@@ -16,7 +16,7 @@ Unlike other backtesting libraries, _`hyperdrive`_ specializes in data collectio
 
 ## ✨ Features
 
-- **Data Collection**: Aggregate market data from Polygon, Robinhood, and BLS
+- **Data Collection**: Aggregate market data from Polygon, Alpaca, and BLS
 - **Cloud Storage**: Seamless S3 integration for historical data
 - **Backtesting**: Strategy testing with [vectorbt](https://vectorbt.dev/)
 - **AI/ML**: Machine learning predictions with AutoGluon
@@ -81,7 +81,7 @@ make install DEV=1  # Install with dev dependencies
 
 ## 🚀 Examples
 
-Most secrets must be passed as environment variables. Future updates will allow secrets to be passed directly into class objects (see example on order execution).
+Most clients take their keys as arguments, and read them from environment variables otherwise.
 
 ### 1. Storing data
 
@@ -99,10 +99,9 @@ Environment Variables:
 - `S3_BUCKET`
 
 ```python
-from hyperdrive import DataSource
-from DataSource import Polygon, MarketData
+from hyperdrive.DataSource import MarketData, Polygon
 
-# Polygon API token loaded as an environment variable (os.environ['POLYGON'])
+# Polygon() reads its token from POLYGON
 
 symbol = "TSLA"
 timeframe = "7d"
@@ -116,7 +115,7 @@ df = md.get_ohlc(symbol=symbol, timeframe=timeframe)
 print(df)
 ```
 
-Output:
+Output of a run in 2021 (a current one also has the columns `Avg` and `Trades`):
 
 ```
            Time     Open       High      Low    Close       Vol
@@ -136,9 +135,9 @@ Much of this code is still closed-source, but you can take a look at the [`Histo
 We use [_vectorbt_](https://vectorbt.dev/) to backtest strategies.
 
 ```python
-from hyperdrive import History, DataSource, Constants as C
-from History import Historian
-from DataSource import MarketData
+from hyperdrive import Constants as C
+from hyperdrive.DataSource import MarketData
+from hyperdrive.History import Historian
 
 hist = Historian()
 md = MarketData()
@@ -222,55 +221,37 @@ Sortino Ratio                     7.727806
 Name: Close, dtype: object
 ```
 
+This example finds its signals in hindsight: they use prices from after each trade. Its return is no forecast.
+
 <img src="https://raw.githubusercontent.com/alkalescent/hyperdrive/master/img/my_strat.png">
 
 ### 4. Executing an order
 
 Pre-requisites:
 
-- a Binance.US API key
+- a Binance.US API key and its secret, with permission to trade
 
 Environment Variables:
 
-- `BINANCE`
+- `BINANCE_KEY`
+- `BINANCE_SECRET`
 
 ```python
 from pprint import pprint
-from hyperdrive import Exchange
-from Exchange import Binance
+from hyperdrive.Exchange import Binance
 
-# Binance API token loaded as an environment variable (os.environ['BINANCE'])
+# Binance() reads its key and secret from BINANCE_KEY and BINANCE_SECRET
 
 bn = Binance()
 
-# use 45% of your USD account balance to buy BTC
+# A live order: spends 45% of your free USD, less the 0.1% fee, on BTC.
+# With test=True, Binance only checks it
 order = bn.order("BTC", "USD", "BUY", 0.45)
 
 pprint(order)
 ```
 
-Output:
-
-```
-{'clientOrderId': '3cfyrJOSXqq6Zl1RJdeRRC',
- 'cummulativeQuoteQty': 46.8315,
- 'executedQty': 0.000757,
- 'fills': [{'commission': '0.0500',
-            'commissionAsset': 'USD',
-            'price': '61864.6400',
-            'qty': '0.00075700',
-            'tradeId': 25803914}],
- 'orderId': 714855908,
- 'orderListId': -1,
- 'origQty': 0.000757,
- 'price': 0.0,
- 'side': 'SELL',
- 'status': 'FILLED',
- 'symbol': 'BTCUSD',
- 'timeInForce': 'GTC',
- 'transactTime': 1637030680121,
- 'type': 'MARKET'}
-```
+It prints Binance's answer, with the order's ID, status, and fills.
 
 ## 🏗️ Architecture
 
@@ -279,12 +260,12 @@ Output:
 ```
 hyperdrive/
 ├── hyperdrive/              # Core package
-│   ├── DataSource.py       # Market data providers (Polygon, Robinhood)
+│   ├── DataSource.py       # Market data providers (Polygon, Alpaca, BLS)
 │   ├── Exchange.py         # Trading integrations (Binance, Alpaca, Kraken)
 │   ├── History.py          # Backtesting with vectorbt
 │   ├── Precognition.py     # ML predictions with AutoGluon
 │   ├── Storage.py          # S3 cloud storage
-│   ├── Broker.py           # Order execution
+│   ├── Broker.py           # Robinhood account data
 │   ├── Constants.py        # Shared constants
 │   └── _version.py         # Package version
 ├── scripts/                 # Automation & data update scripts
@@ -294,7 +275,7 @@ hyperdrive/
 │   ├── release.yml         # Release + PyPI
 │   ├── renovate.yml        # Dependency updates
 │   ├── test.yml            # Reusable test workflow
-│   └── *.yml               # Data collection jobs
+│   └── *.yml               # Scheduled jobs
 └── pyproject.toml          # Project configuration
 ```
 
@@ -304,7 +285,7 @@ hyperdrive/
 flowchart LR
     subgraph Data["📊 Data Sources"]
         Polygon[Polygon API]
-        RH[Robinhood]
+        ALPC[Alpaca Data]
         BLS[BLS API]
     end
     
@@ -328,7 +309,7 @@ flowchart LR
     end
     
     Polygon --> DS
-    RH --> DS
+    ALPC --> DS
     BLS --> DS
     DS --> S3
     S3 --> Hist
@@ -337,19 +318,19 @@ flowchart LR
     ML --> Alpaca
     ML --> Kraken
     Scheduled --> DS
-    PR --> |TestPyPI| S3
-    Release --> |PyPI| S3
+    PR --> TestPyPI
+    Release --> PyPI
 ```
 
 ## 🧪 Testing
 
-Run the test suite:
+Run the unit tests:
 
 ```bash
 make test
 ```
 
-Run with coverage reporting:
+Run with coverage reporting (requires 95% coverage, set in `pyproject.toml`):
 
 ```bash
 make cov
@@ -379,7 +360,7 @@ Use the scripts provided in the [`scripts/`](https://github.com/alkalescent/hype
 
 Available data collection workflows:
 
-- [![OHLC](https://github.com/alkalescent/hyperdrive/workflows/OHLC/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AOHLC) (from Polygon)
+- [![OHLC](https://github.com/alkalescent/hyperdrive/workflows/OHLC/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AOHLC) (from Polygon and Alpaca)
 - [![Intraday](https://github.com/alkalescent/hyperdrive/workflows/Intraday/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AIntraday) (from Polygon)
 - [![Dividends](https://github.com/alkalescent/hyperdrive/workflows/Dividends/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3ADividends) (from Polygon)
 - [![Splits](https://github.com/alkalescent/hyperdrive/workflows/Splits/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3ASplits) (from Polygon)
@@ -387,7 +368,7 @@ Available data collection workflows:
 
 ## 📄 License
 
-MIT License — see [LICENSE](LICENSE) for details.
+MIT License. See [LICENSE](LICENSE) for details.
 
 The packages that pip installs with it keep their own licenses. Two of them ask for more than a notice:
 
