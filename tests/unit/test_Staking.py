@@ -513,6 +513,7 @@ class TestEtherscan:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Treat transport and API errors as unavailable."""
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", lambda _: None)
         monkeypatch.setattr(C, "ETHERSCAN_FREE_DELAY", 0)
         responses.get(C.ETHERSCAN_URL, json={"status": "0", "result": "NOTOK"})
         responses.get(C.ETHERSCAN_URL, status=500)

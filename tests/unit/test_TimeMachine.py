@@ -1,7 +1,6 @@
 """Tests for the TimeMachine module."""
 
 from datetime import UTC, datetime, timedelta, tzinfo
-from time import time
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -66,24 +65,24 @@ class TestTimeTraveller:
 
     def test_sleep_until(self) -> None:
         """Test sleeping until a scheduled time."""
-        num_sec = 5
-        tol = 1
+        now = datetime(2026, 1, 5, 12, tzinfo=UTC)
+        scheduled = (now + timedelta(seconds=5)).strftime(PRECISE_TIME_FMT)
+        waits: list[float] = []
 
-        # sched > curr case
-        start = time()
-        curr = datetime.now(UTC)
-        sched = curr + timedelta(seconds=num_sec)
-        traveller.sleep_until(sched.strftime(PRECISE_TIME_FMT))
-        end = time()
-        assert (end - start + tol) > num_sec
+        with (
+            patch("hyperdrive.TimeMachine.datetime", wraps=datetime) as clock,
+            patch("hyperdrive.TimeMachine.sleep", side_effect=waits.append),
+        ):
+            clock.now.side_effect = lambda tz: (
+                now + timedelta(seconds=sum(waits))
+            ).astimezone(tz)
+            traveller.sleep_until(scheduled)
+            assert sum(waits) == 5
 
-        # sched < curr case
-        start = time()
-        curr = datetime.now(UTC)
-        sched = curr - timedelta(seconds=num_sec)
-        traveller.sleep_until(sched.strftime(PRECISE_TIME_FMT))
-        end = time()
-        assert (end - start) < num_sec
+            elapsed = len(waits)
+            now += timedelta(seconds=5)
+            traveller.sleep_until(scheduled)
+            assert len(waits) == elapsed
 
     @pytest.mark.parametrize(
         ("start", "until", "tz", "max_wait", "hours"),

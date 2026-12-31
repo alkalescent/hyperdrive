@@ -11,7 +11,6 @@ import urllib.parse
 from collections.abc import Generator
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
-from time import monotonic
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
@@ -1023,6 +1022,7 @@ class TestAlpacaExEdgeCases:
         alpaca: Any,
         mock_alpaca_api: responses.RequestsMock,
         monkeypatch: pytest.MonkeyPatch,
+        fake_clock: list[float],
     ) -> None:
         """Test an order that ended as rejected stops being polled."""
         monkeypatch.setattr(C, "ORDER_FILL_TEST_TIMEOUT", 5)
@@ -1032,18 +1032,18 @@ class TestAlpacaExEdgeCases:
             json={"id": "dead1", "status": "rejected"},
         )
 
-        started = monotonic()
         orders = alpaca.fill_orders(["ETH/USD"], self.open_order("dead1"))
 
         assert orders == []
         # Returns on the terminal status rather than waiting out the deadline.
-        assert monotonic() - started < 5
+        assert fake_clock[0] < 5
 
     def test_fill_orders_paper_reports_unfilled(
         self,
         alpaca: Any,
         mock_alpaca_api: responses.RequestsMock,
         monkeypatch: pytest.MonkeyPatch,
+        fake_clock: list[float],
     ) -> None:
         """Test paper expiry cancels the stragglers without raising."""
         monkeypatch.setattr(C, "ORDER_FILL_TEST_TIMEOUT", 0.2)

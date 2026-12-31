@@ -7,6 +7,7 @@ to run without real AWS credentials or network access.
 import json
 import os
 import pickle
+from collections.abc import Generator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -156,30 +157,29 @@ CALLER_FRAMES = {
 # ============================================================
 
 
-@pytest.fixture
-def aws_credentials() -> None:
-    """Mock AWS credentials for moto."""
-    os.environ["AWS_ACCESS_KEY_ID"] = "testing"
-    os.environ["AWS_SECRET_ACCESS_KEY"] = "testing"
-    os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
-    os.environ["S3_BUCKET"] = "test-bucket"
-    os.environ["S3_DEV_BUCKET"] = "test-dev-bucket"
-    os.environ["DEV"] = "true"
+@pytest.fixture(scope="module")
+def s3() -> Generator[Any, None, None]:
+    """Reuse the mock S3 service and boto resource within each worker."""
+    with pytest.MonkeyPatch.context() as env, mock_aws():
+        env.setenv("AWS_ACCESS_KEY_ID", "testing")
+        env.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+        env.setenv("AWS_DEFAULT_REGION", "us-east-1")
+        env.setenv("S3_BUCKET", "test-bucket")
+        env.setenv("S3_DEV_BUCKET", "test-dev-bucket")
+        env.setenv("DEV", "true")
+        yield boto3.resource("s3", region_name="us-east-1")
 
 
 @pytest.fixture
-def s3_bucket(aws_credentials: None) -> Any:
-    """Create mock S3 bucket with test data."""
-    with mock_aws():
-        conn = boto3.resource("s3", region_name="us-east-1")
-        bucket_name = "test-dev-bucket"
-        conn.create_bucket(Bucket=bucket_name)
-
-        bucket = conn.Bucket(bucket_name)
-        # Add symbols file
-        bucket.put_object(Key="data/symbols.csv", Body=b"Symbol,Name\nAAPL,Apple")
-
+def s3_bucket(s3: Any) -> Generator[Any, None, None]:
+    """Seed a fresh bucket for each test."""
+    bucket = s3.create_bucket(Bucket="test-dev-bucket")
+    bucket.put_object(Key="data/symbols.csv", Body=b"Symbol,Name\nAAPL,Apple")
+    try:
         yield bucket
+    finally:
+        bucket.objects.all().delete()
+        bucket.delete()
 
 
 @pytest.fixture
@@ -329,20 +329,23 @@ class TestFileWriter:
     def test_update_csv_compares_with_the_bucket_it_saves_to(
         self,
         writer: FileWriter,
+        s3: Any,
         s3_bucket: Any,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A longer file in the live bucket must not stop a save to the dev one."""
         key = (tmp_path / "prices.csv").as_posix()
-        s3 = boto3.resource("s3", region_name="us-east-1")
-        s3.create_bucket(Bucket="live").put_object(Key=key, Body=b"open\n1\n2\n3\n")
+        live = s3.create_bucket(Bucket="live")
+        live.put_object(Key=key, Body=b"open\n1\n2\n3\n")
         monkeypatch.setattr(Store, "get_bucket_name", lambda self: "live")
         writer.store.bucket_name = s3_bucket.name
 
         writer.update_csv(key, pd.DataFrame({"open": [4, 5]}))
 
         stored = s3_bucket.Object(key).get()["Body"].read()
+        live.objects.all().delete()
+        live.delete()
         assert stored == b"open\n4\n5\n"
 
     def test_update_csv_saves_alpaca_order_strings(
