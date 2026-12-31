@@ -18,7 +18,6 @@ from hyperdrive.TimeMachine import TimeTraveller
 from hyperdrive.Workflow import Flow
 
 flow = Flow()
-now = datetime.now(UTC)
 
 WORKFLOWS = {
     path.stem: yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -90,6 +89,7 @@ def test_a_late_start_reaches_every_session(opens: timedelta) -> None:
             ), (day, delay)
 
 
+@pytest.fixture(scope="module")
 def longest_wait() -> timedelta:
     """Run scripts/sleep.py without the wait, and read how long it can take."""
     with patch.object(TimeTraveller, "sleep_until") as sleep_until:
@@ -97,7 +97,9 @@ def longest_wait() -> timedelta:
     return sleep_until.call_args.kwargs["max_wait"]
 
 
-def test_a_prediction_waits_for_midnight_however_late_github_is() -> None:
+def test_a_prediction_waits_for_midnight_however_late_github_is(
+    longest_wait: timedelta,
+) -> None:
     """A delay that all planned starts share leaves one in reach of midnight."""
     planned = []
     for schedule in WORKFLOWS["predict"][True]["schedule"]:
@@ -107,17 +109,19 @@ def test_a_prediction_waits_for_midnight_however_late_github_is() -> None:
         assert days == ["*", "*", "*"]
         assert int(minute), "GitHub is busiest at the start of an hour"
 
-    wait = longest_wait()
     for minutes in range(24 * 60):
         delay = timedelta(minutes=minutes)
-        assert min(-(start + delay) % timedelta(days=1) for start in planned) <= wait
+        assert (
+            min(-(start + delay) % timedelta(days=1) for start in planned)
+            <= longest_wait
+        )
 
 
-def test_a_prediction_that_waits_ends_in_time() -> None:
+def test_a_prediction_that_waits_ends_in_time(longest_wait: timedelta) -> None:
     """Keep half an hour of the job for the setup, the signal, and the order."""
     limit = timedelta(minutes=WORKFLOWS["predict"]["jobs"]["build"]["timeout-minutes"])
     assert limit <= timedelta(hours=6), "GitHub ends every job then"
-    assert longest_wait() + timedelta(minutes=30) <= limit
+    assert longest_wait + timedelta(minutes=30) <= limit
 
 
 def test_a_saved_signal_ends_a_planned_run() -> None:
@@ -338,9 +342,11 @@ class TestWorkFlow:
 
     def test_get_workflow_start_time(self) -> None:
         """Test getting scheduled start time for workflows."""
-        assert flow.get_workflow_start_time("dividends") == datetime(
-            now.year, now.month, 1, 12, tzinfo=UTC
-        )
+        with patch("hyperdrive.Workflow.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 6, 15, tzinfo=UTC)
+            assert flow.get_workflow_start_time("dividends") == datetime(
+                2026, 6, 1, 12, tzinfo=UTC
+            )
         with pytest.raises(AttributeError):
             flow.get_workflow_start_time("test")
 

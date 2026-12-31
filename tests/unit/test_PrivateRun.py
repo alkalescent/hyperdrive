@@ -5,7 +5,6 @@ import subprocess
 import sys
 from base64 import urlsafe_b64decode
 from pathlib import Path
-from time import time
 from typing import Any, BinaryIO
 from unittest.mock import Mock
 
@@ -26,8 +25,10 @@ print("::notice::fixture", file=sys.stderr)
 """
 
 
-def test_app_token() -> None:
+def test_app_token(monkeypatch: pytest.MonkeyPatch) -> None:
     """Sign for the App, for less than the ten minutes that GitHub allows."""
+    now = 1_800_000_000
+    monkeypatch.setattr(runner, "time", lambda: now)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pem = key.private_bytes(
         serialization.Encoding.PEM,
@@ -37,7 +38,7 @@ def test_app_token() -> None:
     *body, signed = runner._app_jwt("12", pem.decode()).split(".")
     head, claims = (json.loads(urlsafe_b64decode(part + "==")) for part in body)
     assert (head["alg"], claims["iss"]) == ("RS256", "12")
-    assert claims["iat"] < time() < claims["exp"] <= claims["iat"] + 600
+    assert claims["iat"] < now < claims["exp"] <= claims["iat"] + 600
     key.public_key().verify(
         urlsafe_b64decode(signed + "=="),
         ".".join(body).encode(),

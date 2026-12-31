@@ -5,6 +5,8 @@ eliminating the need for real AWS credentials and network calls.
 """
 
 import os
+from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 from moto import mock_aws
 
+from hyperdrive import Constants as C
 from hyperdrive.Storage import Store
 
 # ============================================================
@@ -22,42 +25,34 @@ from hyperdrive.Storage import Store
 # ============================================================
 
 
-@pytest.fixture
-def aws_credentials() -> None:
-    """Mock AWS credentials for moto."""
-    os.environ["AWS_ACCESS_KEY_ID"] = "testing"
-    os.environ["AWS_SECRET_ACCESS_KEY"] = "testing"
-    os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
-    os.environ["S3_BUCKET"] = "test-bucket"
-    os.environ["S3_DEV_BUCKET"] = "test-dev-bucket"
-    os.environ["DEV"] = "true"
+@pytest.fixture(scope="module")
+def s3() -> Generator[Any, None, None]:
+    """Reuse the mock S3 service and boto resource within each worker."""
+    with pytest.MonkeyPatch.context() as env, mock_aws():
+        env.setenv("AWS_ACCESS_KEY_ID", "testing")
+        env.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+        env.setenv("AWS_DEFAULT_REGION", "us-east-1")
+        env.setenv("S3_BUCKET", "test-bucket")
+        env.setenv("S3_DEV_BUCKET", "test-dev-bucket")
+        env.setenv("DEV", "true")
+        yield boto3.resource("s3", region_name="us-east-1")
 
 
 @pytest.fixture
 def mock_s3(
-    aws_credentials: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Any:
-    """Create a mock S3 environment using moto."""
-    from unittest.mock import patch
-
-    # Keys download to relative paths, which must not land in the checkout.
+    s3: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Generator[tuple[Store, Any], None, None]:
+    """Seed a fresh bucket and isolate local downloads for each test."""
     monkeypatch.chdir(tmp_path)
-    with mock_aws():
-        # Create the S3 bucket
-        conn = boto3.resource("s3", region_name="us-east-1")
-        bucket_name = os.environ.get("S3_DEV_BUCKET", "test-dev-bucket")
-        conn.create_bucket(Bucket=bucket_name)
-
-        # Upload some initial test files
-        bucket = conn.Bucket(bucket_name)
-        bucket.put_object(Key="data/symbols.csv", Body=b"Symbol,Name\nAAPL,Apple")
-        bucket.put_object(Key="README.md", Body=b"# Test README")
-
-        # Patch C.DEV since the constant is evaluated at import time
-        with patch("hyperdrive.Storage.C.DEV", True):
-            # Create the store within the mock context
-            store = Store()
-            yield store, bucket
+    monkeypatch.setattr(C, "DEV", True)
+    bucket = s3.create_bucket(Bucket="test-dev-bucket")
+    bucket.put_object(Key="data/symbols.csv", Body=b"Symbol,Name\nAAPL,Apple")
+    bucket.put_object(Key="README.md", Body=b"# Test README")
+    try:
+        yield Store(), bucket
+    finally:
+        bucket.objects.all().delete()
+        bucket.delete()
 
 
 @pytest.fixture
@@ -159,6 +154,12 @@ class TestStore:
     def test_get_session_is_reused_within_a_thread(self, store: Store) -> None:
         """Test the per-thread session is built once and then reused."""
         assert store.get_session() is store.get_session()
+
+    def test_get_session_is_distinct_between_threads(self, store: Store) -> None:
+        """Keep directory workers from sharing a boto3 session."""
+        session = store.get_session()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(store.get_session).result() is not session
 
     def test_get_keys(self, store: Store, s3_bucket: Any) -> None:
         """Test listing keys from S3."""

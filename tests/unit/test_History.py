@@ -110,8 +110,12 @@ class TestHistorian:
 
     def test_generate_random(self) -> None:
         """Test generating random trading strategies."""
-        strats = hist.generate_random(close, num=100)
+        strats = hist.generate_random(close, num=40)
         assert 0 < len(strats) <= 25
+
+    def test_generate_random_with_one_strategy(self) -> None:
+        """Rank a pool with only one candidate."""
+        assert len(hist.generate_random(close, num=1)) == 1
 
     def test_preprocess(self) -> None:
         """Test preprocessing data for ML training."""
@@ -133,6 +137,18 @@ class TestHistorian:
         scores = [clf["score"] for _, clf in clfs]
         assert len(scores) == 10
         assert scores == sorted(scores, reverse=True)
+
+    def test_run_classifiers_skips_zero_accuracy(self) -> None:
+        """Continue evaluating classifiers when one gets every answer wrong."""
+        features = np.arange(10).reshape(-1, 1)
+        labels = features.ravel() >= 5
+        held_out = [0, 1, 8, 9]
+
+        evaluated = hist.run_classifiers(
+            features, features[held_out], labels, ~labels[held_out]
+        )
+
+        assert "Nearest Neighbors" not in dict(evaluated)
 
     def test_optimize_portfolio_with_time_column(self) -> None:
         """Test optimize_portfolio with TIME column in data (line 53)."""

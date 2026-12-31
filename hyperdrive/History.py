@@ -6,21 +6,10 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 import vectorbt as vbt
-from imblearn.over_sampling import SMOTE
 from scipy.signal import argrelextrema
 from sklearn.decomposition import PCA
-from sklearn.discriminant_analysis import QuadraticDiscriminantAnalysis
-from sklearn.ensemble import AdaBoostClassifier, RandomForestClassifier
-from sklearn.gaussian_process import GaussianProcessClassifier
-from sklearn.gaussian_process.kernels import RBF
-from sklearn.metrics import classification_report
 from sklearn.model_selection import train_test_split
-from sklearn.naive_bayes import GaussianNB
-from sklearn.neighbors import KNeighborsClassifier
-from sklearn.neural_network import MLPClassifier
 from sklearn.preprocessing import StandardScaler
-from sklearn.svm import SVC
-from sklearn.tree import DecisionTreeClassifier
 
 from . import Constants as C
 from .Calculus import Calculator
@@ -240,7 +229,7 @@ class Historian:
         sortinos = []
         calmars = []
         num_strats = num
-        top_n = 25
+        top_n = min(25, num)
         prob = self.get_optimal_signals(close).mean()
 
         for _ in range(num_strats):
@@ -279,6 +268,8 @@ class Historian:
         Returns:
             Tuple of resampled features and labels.
         """
+        from imblearn.over_sampling import SMOTE
+
         sm = SMOTE()
         X_res, y_res = sm.fit_resample(X_train, y_train)
         return X_res, y_res
@@ -486,6 +477,17 @@ class Historian:
         Returns:
             Sorted list of (name, results) tuples for non-overfitting classifiers.
         """
+        from sklearn.discriminant_analysis import QuadraticDiscriminantAnalysis
+        from sklearn.ensemble import AdaBoostClassifier, RandomForestClassifier
+        from sklearn.gaussian_process import GaussianProcessClassifier
+        from sklearn.gaussian_process.kernels import RBF
+        from sklearn.metrics import classification_report
+        from sklearn.naive_bayes import GaussianNB
+        from sklearn.neighbors import KNeighborsClassifier
+        from sklearn.neural_network import MLPClassifier
+        from sklearn.svm import SVC
+        from sklearn.tree import DecisionTreeClassifier
+
         names = [
             "Nearest Neighbors",
             "Linear SVM",
@@ -516,6 +518,8 @@ class Historian:
         for name, clf in zip(names, classifiers, strict=True):
             clf.fit(X_train, y_train)
             score = clf.score(X_test, y_test)
+            if not score:
+                continue
             report = classification_report(
                 y_test, clf.predict(X_test), output_dict=True
             )

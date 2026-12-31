@@ -851,6 +851,24 @@ class TestNdxDates:
         (_, saved), _ = mock_file_ops["writer"].update_csv.call_args
         assert saved.iloc[-1].tolist() == ["2026-12-31", "NVDA", "+"]
 
+    def test_saved_changes_stay_in_date_order(
+        self, market_data: Any, tmp_path: Path
+    ) -> None:
+        """Append changes by day even when their symbols sort earlier."""
+        market_data.finder.get_ndx_path = lambda: str(tmp_path / "ndx.csv")
+        market_data.reader.load_csv.return_value = pd.DataFrame(
+            {C.TIME: ["2026-12-30"], C.SYMBOL: ["MSFT"], C.DELTA: ["+"]}
+        )
+        market_data.get_latest_ndx = lambda: pd.DataFrame({C.SYMBOL: ["AAPL", "MSFT"]})
+
+        market_data.save_ndx()
+
+        (_, saved), _ = market_data.writer.update_csv.call_args
+        assert saved[[C.TIME, C.SYMBOL]].values.tolist() == [
+            ["2026-12-30", "MSFT"],
+            ["2026-12-31", "AAPL"],
+        ]
+
     def test_constituents_of_today(self, indices: Any, market_data: Any) -> None:
         """Leave out what is dated tomorrow in New York."""
         rows = {
@@ -2005,7 +2023,10 @@ class TestMarketDataSaveWithExistingFiles:
                 polygon_bar("2024-01-04 05:00"),
             ]
 
-        with patch("hyperdrive.DataSource.requests.get", return_value=response):
+        with (
+            patch("hyperdrive.DataSource.requests.get", return_value=response),
+            patch("hyperdrive.DataSource.sleep"),
+        ):
             source.save_ohlc(symbol=symbol, retries=1)
             fetched = source.get_ohlc(symbol=symbol, retries=1)
 

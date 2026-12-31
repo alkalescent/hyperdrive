@@ -458,6 +458,7 @@ class TestMain:
     ) -> None:
         """Test a refused clock request fails the step and writes no decision."""
         monkeypatch.setattr(C, "TEST", False)
+        monkeypatch.setattr("hyperdrive.Exchange.sleep", lambda _: None)
         with responses.RequestsMock() as rsps:
             rsps.add(
                 responses.GET,
