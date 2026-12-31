@@ -4,9 +4,12 @@
 name: Unemployment
 
 on:
-  schedule:
-    - cron: "0 8 15 * *"
-    # 3:00am EST
+  # Off since 2026-12-31: BLS refuses the key, and no code here reads the file.
+  # To turn it on again, store a new `BLS` secret, then uncomment these lines
+  # and the badge in README.md.
+  # schedule:
+  #   - cron: "0 8 15 * *"
+  #   # 3:00am EST
   workflow_dispatch:
 
 permissions:

@@ -350,7 +350,7 @@ class TestWorkFlow:
             md = MagicMock()
             md.get_symbols.return_value = ["AAPL", "AMZN"]
             MockMD.return_value = md
-            assert not flow.is_workflow_running("unrate")
+            assert not flow.is_workflow_running("indicators")
 
     def test_is_workflow_running_ohlc(self) -> None:
         """Test is_workflow_running with ohlc workflow."""
