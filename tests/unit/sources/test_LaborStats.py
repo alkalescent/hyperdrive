@@ -122,7 +122,7 @@ class TestLaborStats:
         }
 
         with patch(
-            "hyperdrive.DataSource.requests.post", return_value=response
+            "hyperdrive.sources.LaborStats.requests.post", return_value=response
         ) as post:
             labor_stats.get_unemployment_rate(timeframe="2y", retries=1)
 

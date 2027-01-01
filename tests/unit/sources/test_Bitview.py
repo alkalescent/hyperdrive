@@ -80,7 +80,7 @@ class TestBitview:
 
     def test_get_sopr_uses_request_timeout(self, bitview: Any) -> None:
         """Bound the request so a stalled connection cannot hang the job."""
-        with patch("hyperdrive.DataSource.requests.get") as get:
+        with patch("hyperdrive.sources.Bitview.requests.get") as get:
             get.return_value = MagicMock(ok=True, text=SAMPLE_BITVIEW_SOPR)
             bitview.get_sopr()
         assert get.call_args.kwargs["timeout"] == C.API_TIMEOUT

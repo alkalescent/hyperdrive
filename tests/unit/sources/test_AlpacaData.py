@@ -78,7 +78,9 @@ class TestAlpacaDataOHLC:
         response = MagicMock(ok=True)
         response.json.return_value = self.alpaca_bars()
 
-        with patch("hyperdrive.DataSource.requests.get", return_value=response) as get:
+        with patch(
+            "hyperdrive.sources.AlpacaData.requests.get", return_value=response
+        ) as get:
             alpaca_data.get_ohlc(symbol="AAPL", timeframe="1m", retries=1)
 
         assert get.call_args.kwargs["timeout"] == C.API_TIMEOUT
@@ -94,7 +96,8 @@ class TestAlpacaDataOHLC:
 
         with (
             patch(
-                "hyperdrive.DataSource.requests.get", side_effect=[first, second]
+                "hyperdrive.sources.AlpacaData.requests.get",
+                side_effect=[first, second],
             ) as get,
             pytest.raises(ValueError, match="repeated page token"),
         ):

@@ -90,7 +90,7 @@ def test_earlier_name() -> None:
 #         """Bound Glassnode requests so a stalled connection cannot hang the job."""
 #         url = "https://api.glassnode.com/v1/metrics/indicators/stock_to_flow_ratio"
 #         with (
-#             patch("hyperdrive.DataSource.requests.get") as get,
+#             patch("hyperdrive.sources.Glassnode.requests.get") as get,
 #             patch("hyperdrive.sources.Glassnode.sleep"),
 #         ):
 #             glassnode.make_request(url)
