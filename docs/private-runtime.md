@@ -37,6 +37,7 @@ folder too.
 
 A failed script fails its run, and so does a log that cannot be saved.
 `forward` comes after the signal and the order, so its failure stops neither.
+A run that waits for midnight starts it before the wait too.
 
 ## Rebalance
 

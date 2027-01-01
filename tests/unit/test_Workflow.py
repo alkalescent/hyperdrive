@@ -270,6 +270,28 @@ def test_the_private_record_cannot_hold_up_the_signal() -> None:
     }
 
 
+def test_a_run_that_waits_keeps_the_private_record_first(
+    longest_wait: timedelta,
+) -> None:
+    """A run that starts in the evening would otherwise leave its day without one."""
+    steps = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
+    *_, early, sleep, _, _, _, record, _ = steps
+    assert "scripts/sleep.py" in sleep["run"]
+    assert record["run"] in early["run"]
+    assert early["env"] == record["env"]
+    assert early["if"] in record["if"]
+
+    # Every start that can wait is covered, and no other is held up.
+    first = re.search(r"date -u \+%H%M\)\" -ge (\d\d)(\d\d) ]", early["run"])
+    assert first
+    start = timedelta(hours=int(first[1]), minutes=int(first[2]))
+    spare = timedelta(days=1) - longest_wait - start
+    assert timedelta(0) <= spare <= timedelta(minutes=30)
+    # Its error stops neither the signal nor the record at the end.
+    assert early["continue-on-error"] is True
+    assert early["timeout-minutes"] <= 5
+
+
 @pytest.mark.parametrize("name", SCHEDULED)
 def test_scheduled_minutes_are_in_range(name: str) -> None:
     """GitHub accepts a step like */90 and starts the job every hour instead."""
