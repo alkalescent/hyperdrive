@@ -120,6 +120,10 @@ version-file = "hyperdrive/_version.py"
 # uv locks no release younger than this, the wait Renovate gives an update
 # (renovate.json). A frozen install takes the lock file as it is.
 exclude-newer = "7 days"
+# soupsieve, which beautifulsoup4 needs, requires Python 3.11.5 from 3.0.2 on.
+# Without this line uv.lock also keeps an old one for 3.11.0 to 3.11.4. It applies
+# to this repository alone: pip still installs the package on those.
+environments = ["python_full_version >= '3.11.5'"]
 
 [tool.ruff]
 target-version = "py311"
