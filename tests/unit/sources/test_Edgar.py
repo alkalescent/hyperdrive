@@ -3,6 +3,7 @@
 import logging
 import re
 from collections.abc import Generator
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -424,6 +425,171 @@ class TestReleases:
         mock_sec.get(f"{FOLDER}/0000001234-05-000001.txt", body=body)
         releases = edgar.get_filing_releases(1234, "0000001234-05-000001")
         assert releases == ([(kind.upper(), "News")] if found else [])
+
+
+MASTER = "https://www.sec.gov/Archives/edgar/full-index/2026/QTR2/master.idx"
+LIST = """Description:           Master Index of EDGAR Dissemination Feed
+Last Data Received:    April 2, 2026
+
+CIK|Company Name|Form Type|Date Filed|Filename
+--------------------------------------------------------------------------------
+1234|LAMPS INC|8-K|2026-04-01|edgar/data/1234/0000001234-26-000009.txt
+1234|LAMPS INC|8-K|2026-04-02|edgar/data/1234/0000001234-26-000010.txt
+1234|LAMPS INC|8-K/A|2026-04-01|edgar/data/1234/0000001234-26-000011.txt
+77|OLD CO|8-K|2026-04-01|edgar/data/77/0000000077-26-000001.txt
+88|OLD CO FINANCE|8-K|2026-04-01|edgar/data/88/0000000077-26-000001.txt
+1234|LAMPS INC|10-Q|2026-04-01|edgar/data/1234/0000001234-26-000012.txt
+"""
+
+
+def get_header(accepted: str, *topics: str) -> str:
+    """Build what stands above the documents of a submission."""
+    lines = [f"<ACCEPTANCE-DATETIME>{accepted}"] if accepted else []
+    lines += ["<SEC-HEADER>", *(f"ITEM INFORMATION:\t\t{topic}" for topic in topics)]
+    return "\n".join([*lines, "ITEM INFORMATION:\t\t", "</SEC-HEADER>", ""])
+
+
+@pytest.fixture
+def mock_day(mock_sec: responses.RequestsMock) -> responses.RequestsMock:
+    """Mock a day with an earnings release and news of a company that is gone."""
+    mock_sec.get(MASTER, body=LIST)
+    lamps = get_header("20260331180509", C.EARNINGS, "Other Events") + NEWS_SUBMISSION
+    mock_sec.replace(
+        responses.GET, f"{FOLDER}/0000001234-26-000009.txt", body=lamps.encode()
+    )
+    exhibit = "<DOCUMENT>\n<TYPE>EX-99\n<TEXT>\nOld Co\nsells all\n</TEXT>\n</DOCUMENT>"
+    # A release can quote the line of another item, which is not in the header
+    body = (
+        get_header("", "Other Events") + exhibit + f"\nITEM INFORMATION: {C.EARNINGS}"
+    )
+    mock_sec.get(f"{FOLDER[:-4]}77/0000000077-26-000001.txt", body=body)
+    return mock_sec
+
+
+class TestMarketReleases:
+    """Tests for the press releases that all companies filed on a day."""
+
+    def test_releases_on_earnings(
+        self, edgar: Edgar, mock_day: responses.RequestsMock
+    ) -> None:
+        """Test the releases of a day, with the time at which the SEC took them."""
+        df = edgar.get_market_news("2026-04-01")
+
+        assert df[C.ARTICLE].tolist() == [f"0000001234-26-000009-{n}" for n in (1, 2)]
+        # 18:05 in New York, in summer time, on the day before the date of filing
+        assert df[C.TIME].unique().tolist() == [pd.Timestamp("2026-03-31 22:05:09")]
+        assert df.iloc[0].drop([C.TIME, C.ARTICLE]).to_dict() == {
+            C.SYMBOL: "LAMP.A",
+            C.PUBLISHER: "LAMPS INC",
+            C.TITLE: MDA_TEXT.strip(),
+            C.CONTENT: f"Lamps Inc. reports\n{MDA_TEXT.strip()}",
+            C.LINK: f"{FOLDER}/0000001234-26-000009.txt",
+            C.CIK: 1234,
+            C.EXHIBIT: "EX-99.1",
+            C.TOPICS: f"{C.EARNINGS} | Other Events",
+        }
+
+    def test_releases_on_every_item(
+        self, edgar: Edgar, mock_day: responses.RequestsMock
+    ) -> None:
+        """Test a filing for two companies, without an hour or a symbol, is one row."""
+        df = Edgar(every_item=True).get_market_news("2026-04-01")
+
+        assert df[C.PUBLISHER].tolist() == ["LAMPS INC", "LAMPS INC", "OLD CO"]
+        last = df.iloc[-1]
+        assert last[C.SYMBOL] is None
+        assert last[C.TIME] == pd.Timestamp("2026-04-02 03:59:59")
+        assert last[C.TITLE] == "Old Co sells all"
+
+    def test_requests_of_a_day(
+        self, edgar: Edgar, mock_day: responses.RequestsMock
+    ) -> None:
+        """Test one list serves a quarter, and a filing takes one request."""
+        assert edgar.get_market_news("2026-04-03").empty
+        edgar.get_market_news("2026-04-01")
+        edgar.get_market_news("2026-04-01")
+
+        urls = [str(call.request.url) for call in mock_day.calls]
+        filings = [url for url in urls if "/data/" in url]
+        assert urls.count(MASTER) == urls.count(TICKERS) == 1
+        assert len(filings) == 2 * 2
+        assert len(urls) == 2 + 2 * 2
+
+    @pytest.mark.parametrize(
+        ("date", "quarter"),
+        [("2026-03-31", 1), ("2026-06-30", 2), ("2026-07-01", 3), ("2026-12-31", 4)],
+    )
+    def test_quarter_of_a_day(
+        self, edgar: Edgar, mock_sec: responses.RequestsMock, date: str, quarter: int
+    ) -> None:
+        """Test a day is looked up in the list of its own quarter."""
+        mock_sec.get(MASTER.replace("QTR2", f"QTR{quarter}"), body=LIST)
+        assert edgar.get_market_news(date).empty
+
+    def test_every_symbol_gets_a_row(
+        self, edgar: Edgar, mock_day: responses.RequestsMock
+    ) -> None:
+        """Test a company with two kinds of shares."""
+        edgar.ciks = {"LAMP-A": 1234, "LAMP-B": 1234, "X": 1}
+        df = edgar.get_market_news("2026-04-01")
+        assert df[C.SYMBOL].tolist() == ["LAMP.A", "LAMP.B"] * 2
+
+    @pytest.mark.parametrize("every_item", [False, True])
+    def test_save_market_news(
+        self,
+        edgar: Edgar,
+        mock_day: responses.RequestsMock,
+        every_item: bool,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Test the two kinds of run keep files of their own."""
+        source = Edgar(every_item=every_item)
+        source.reader = MagicMock(load_csv=MagicMock(return_value=pd.DataFrame()))
+        source.writer = MagicMock()
+
+        path = source.save_market_news("2026-04-01")
+
+        folder = "sec_all" if every_item else "sec"
+        assert path == f"data/news/{folder}/2026-04-01.csv"
+        saved = source.writer.save_csv.call_args.args[1]
+        assert len(saved) == (3 if every_item else 2)
+        assert saved[C.TIME].iloc[0] == "2026-03-31 22:05:09"
+
+    @pytest.mark.parametrize(
+        ("since", "days"),
+        [
+            ("", ["2026-12-30", "2026-12-31", "2027-01-04"]),
+            ("2026-12-31", ["2026-12-31", "2027-01-04"]),
+            ("2027-01-05", []),
+        ],
+    )
+    def test_days_that_the_sec_has_listed(
+        self, edgar: Edgar, since: str, days: list[str]
+    ) -> None:
+        """Test weekends, New Year's Day, and the day whose list may be missing."""
+        with patch("hyperdrive.DataSource.datetime") as clock:
+            clock.now.return_value = datetime(2027, 1, 6, 0, 45, tzinfo=UTC)
+            assert edgar.get_news_days(since) == days
+            assert edgar.get_news_days("2004-08-01")[0] == "2004-08-23"
+
+    @pytest.mark.parametrize(
+        ("lines", "headline"),
+        [
+            (["Exhibit 99.1", "Lamps Inc. reports its best year"], 1),
+            (["FOR IMMEDIATE RELEASE Investor Relations Contacts", "a b c d e"], 1),
+            (
+                [
+                    "Lamps Inc. Tel: (919) 555-0100 or write",
+                    "News of the first quarter",
+                ],
+                1,
+            ),
+            (["Lamps Inc.", "Record sales"], 0),
+        ],
+    )
+    def test_headline(self, edgar: Edgar, lines: list[str], headline: int) -> None:
+        """Test the line that is scored is no letterhead."""
+        assert edgar._get_headline("\n".join(lines)) == lines[headline]
 
 
 class TestPlainText:
