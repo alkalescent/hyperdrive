@@ -76,12 +76,11 @@ This installs what collecting and storing data and most calculations need (28 pa
 | ---------- | --------------------------------------------------- | --------------------------------------------------------- |
 | `trade`    | `Exchange`, `Broker`, `OrderGuard`, and `Rebalance` | python-binance, robin-stocks                              |
 | `backtest` | `History`                                           | vectorbt, scikit-learn (0.4 GB)                           |
-| `ml`       | `Precognition`                                      | AutoGluon (1.5 GB, more on Linux)                         |
+| `ml`       | `Precognition`                                      | AutoGluon (1.2 GB, more on Linux)                         |
 | `news`     | `NewsModel` and `NewsTrainer`                       | torch, transformers, scikit-learn (0.6 GB, more on Linux) |
 | `math`     | `smooth` and `generate_icosphere` of `Calculus`     | scipy, icosphere                                          |
 | `sheets`   | `scripts/update_spreadsheet.py`                     | gspread                                                   |
-| `browser`  | the Glassnode client, which is switched off         | selenium                                                  |
-| `all`      | everything above                                    | 279 packages and 2 GB, more on Linux                      |
+| `all`      | everything above                                    | 210 packages and 1.8 GB, more on Linux                    |
 
 Name the ones you use, in quotes:
 
