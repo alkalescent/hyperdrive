@@ -929,8 +929,17 @@ def test_rebalance_balance(alpaca: Any, monkeypatch: pytest.MonkeyPatch) -> None
     assert alpaca.get_trade_balance() == balance
     account["buying_power"] = "150"
     assert alpaca.get_trade_balance().cash == 150
+    # Orders left a small debit
+    for cash in ("-1", "-10.005"):
+        owing = account | {"cash": cash, "buying_power": "0"}
+        monkeypatch.setattr(alpaca, "get_account", lambda owing=owing: owing)
+        balance = TradeBalance(Decimal("1000.5"), Decimal(0))
+        assert alpaca.get_trade_balance() == balance
     for wrong in (
-        {"cash": "-1"},
+        {"cash": "-10.0051"},
+        {"cash": "NaN"},
+        {"equity": "NaN"},
+        {"buying_power": "NaN"},
         {"equity": "0"},
         {"trading_blocked": True},
         {"account_blocked": True},

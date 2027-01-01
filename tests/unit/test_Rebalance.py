@@ -790,6 +790,38 @@ def test_catch_up_latest_close(
     assert len(http.post_ids) == (2 if trades else 0)
 
 
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize(
+    "weights", ['{"AAA":0,"BBB":0.2,"CCC":0.8}', '{"AAA":0.5,"BBB":0.2,"CCC":0.3}']
+)
+@pytest.mark.parametrize("debit", ["0", "0.5", "1", "1.01"])
+def test_sales_pay_back_a_small_debit(
+    http: AlpacaAnswers, debit: str, weights: str, partial: bool
+) -> None:
+    """Reach the same holdings as without the debit, and refuse a loan."""
+    store, broker = Bucket(), http.broker
+    # An equity of 100 each time, at a price of 20
+    value = 100 + D(debit)
+    broker.cash, broker.partial = -D(debit), partial
+    broker.positions = {"AAA": TradeHolding(value / 20, value / 20, value)}
+    store.write_object(
+        FINDER.get_target_path(), target(weights, at=eastern(FRIDAY, 16))
+    )
+    rebalance = Rebalance(store, http.exchange)
+    if debit == "1.01":
+        with pytest.raises(ValueError, match="owes a loan"):
+            rebalance.trade(broker.now)
+        assert not broker.sent
+        return
+    with pytest.raises(ValueError, match="fill") if partial else nullcontext():
+        rebalance.trade(broker.now)
+    held = {name: holding.quantity * 20 for name, holding in broker.positions.items()}
+    assert broker.cash == 100 - sum(held.values()) == 0
+    if not partial:
+        wanted = json.loads(weights, parse_float=D)
+        assert held == {name: 100 * w for name, w in wanted.items() if w}
+
+
 @pytest.mark.parametrize("trade_fails", [False, True])
 def test_failed_catch_up_keeps_trading_and_reports_first_error(
     tmp_path: Path, http: AlpacaAnswers, trade_fails: bool

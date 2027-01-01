@@ -177,6 +177,7 @@ ORDER_REFUSALS = (403, 422)  # Alpaca turned this one order down
 STRATEGY_WAIT_MINUTES = 90
 BUYING_POWER_WAITS = (5, 15, 40)  # seconds, while a sale's proceeds arrive
 REBALANCE_TOLERANCE = "0.01"  # of equity, that a buy may fall short of its weight
+CASH_DEBIT_LIMIT = "0.01"  # of equity, that an account may owe before a rebalance
 
 # API
 BAL = "Bal"
