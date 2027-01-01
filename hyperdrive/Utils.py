@@ -1,12 +1,33 @@
-"""Utility classes for object manipulation and dev environment configuration."""
+"""Utilities for optional imports, object manipulation and the dev environment."""
 
 import os
+from collections.abc import Generator
+from contextlib import contextmanager
 from types import ModuleType
 from typing import Any, TypeVar
 
 from . import Constants as C
 
 T = TypeVar("T")
+
+
+@contextmanager
+def extra(name: str) -> Generator[None, None, None]:
+    """Say how to install a library that the imports in the block do not find.
+
+    Args:
+        name: The extra in pyproject.toml that installs the library.
+
+    Raises:
+        ImportError: If a library is not installed.
+    """
+    try:
+        yield
+    except ModuleNotFoundError as error:
+        raise ImportError(
+            f'{error}. To install it: pip install "hyperdrive[{name}]"',
+            name=error.name,
+        ) from error
 
 
 class SwissArmyKnife:

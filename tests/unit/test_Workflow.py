@@ -212,12 +212,20 @@ def test_a_job_has_its_own_switch(workflow: str, script: str) -> None:
     assert decrypt["if"].endswith("env.PRIVATE != 'true'")
     (run,) = [step for step in job["steps"] if f"{script}'" in step.get("run", "")]
     private = f"exec .venv/bin/python scripts/run_private.py {script}"
-    plain = f"uv run --frozen --no-dev python encrypted/{script}.py"
+    plain = f"uv run --frozen --all-extras --no-dev python encrypted/{script}.py"
     on = "env.PRIVATE == 'true' &&"
     assert run["run"] == f"${{{{ {on} '{private}' || '{plain}' }}}}"
     # The encrypted script never sees the key that reads other repositories.
     for name in {"PRIVATE_CODE", *APP}:
         assert run["env"][name] == f"${{{{ {on} secrets.{name} || '' }}}}"
+
+
+def test_a_model_job_names_every_extra() -> None:
+    """Ray gives its workers the options of the job's `uv run`, for a new install."""
+    text = "".join(str(workflow) for workflow in WORKFLOWS.values())
+    runs = re.findall(r"uv run ([^']*)python (?:encrypted/|scripts/visualize)", text)
+    assert len(runs) == 8
+    assert all("--all-extras" in options for options in runs)
 
 
 def test_no_switch_turns_on_another() -> None:

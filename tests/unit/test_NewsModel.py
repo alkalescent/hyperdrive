@@ -224,7 +224,7 @@ def test_uneven_and_empty_input(hub: SimpleNamespace) -> None:
 def test_missing_packages_are_named(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test the error says what to install."""
     monkeypatch.setitem(sys.modules, "transformers", None)
-    with pytest.raises(ImportError, match=r"pip install 'hyperdrive\[news\]'"):
+    with pytest.raises(ImportError, match=r'pip install "hyperdrive\[news\]"'):
         NewsModel().load()
 
 

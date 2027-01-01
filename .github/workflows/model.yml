@@ -58,11 +58,12 @@ jobs:
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
           # Ray 2.54+ leaves .git out of the working directory it ships to its
           # workers, and each worker's `uv run` needs .git for the hatch-vcs version.
+          # It takes the options of the one below, so that one names the extras.
           RAY_OVERRIDE_RUNTIME_ENV_DEFAULT_EXCLUDES: ""
           PRIVATE_CODE: ${{ env.PRIVATE == 'true' && secrets.PRIVATE_CODE || '' }}
           RENOVATE_APP_ID: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_ID || '' }}
           RENOVATE_APP_PRIVATE_KEY: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_PRIVATE_KEY || '' }}
-        run: ${{ env.PRIVATE == 'true' && 'exec .venv/bin/python scripts/run_private.py create_model' || 'uv run --frozen --no-dev python encrypted/create_model.py' }}
+        run: ${{ env.PRIVATE == 'true' && 'exec .venv/bin/python scripts/run_private.py create_model' || 'uv run --frozen --all-extras --no-dev python encrypted/create_model.py' }}
 
       # Add step to create visualization after automating model creation
       # Should be able to copy step from visualize.yml

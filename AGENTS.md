@@ -107,6 +107,17 @@ return 0 if success_rate >= C.SCRIPT_FAILURE_THRESHOLD else 1
 One bad symbol never aborts the run. A bad day still turns the build red. Pick an explicit floor for
 any new batch job rather than letting the first exception decide.
 
+### Light Installs
+
+`dependencies` in `pyproject.toml` holds what collecting, storing, and plain calculations need. A
+library for anything else belongs to an extra, and its import goes inside `with extra("name"):` from
+`hyperdrive/Utils.py`, which names the command to run when the library is missing. Put the import at
+the top of the module that is about the library (`History.py` for vectorbt), and inside the function
+everywhere else. `tests/unit/test_Imports.py` fails when another module loads one.
+
+`make ci` installs every extra. A workflow step that trains or loads the model names `--all-extras`
+again in its `uv run`, since Ray installs its workers' environments with the options of that command.
+
 ### Thin Scripts
 
 `scripts/` holds procedural glue and all logic lives in `hyperdrive/`. Most scripts are under 60

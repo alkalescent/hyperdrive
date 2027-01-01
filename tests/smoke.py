@@ -2,17 +2,30 @@
 """Smoke tests for verifying package installation and imports.
 
 Prerequisites:
-    The package must be installed (e.g., `uv sync` or `pip install hyperdrive`)
-    before running these tests.
+    The package must be installed with every extra (e.g., `make ci` or
+    `pip install "hyperdrive[all]"`) before running these tests. With --plain,
+    it must be installed without any (`pip install hyperdrive`).
 
 Usage:
-    python tests/smoke.py
+    python tests/smoke.py [--plain]
 """
 
 import importlib
+import pkgutil
 import sys
 import tomllib
 from pathlib import Path
+
+# The modules that a plain install cannot import, with the extra each one needs
+EXTRA_MODULES = {
+    "Broker": "trade",
+    "Exchange": "trade",
+    "OrderGuard": "trade",
+    "Rebalance": "trade",
+    "History": "backtest",
+    "Precognition": "ml",
+    "NewsTrainer": "news",
+}
 
 
 def get_package_name() -> str:
@@ -26,6 +39,34 @@ def get_package_name() -> str:
             return data["project"]["name"]
         current_path = current_path.parent
     raise RuntimeError("Could not find pyproject.toml in parent directories.")
+
+
+def get_plain_modules() -> list[str]:
+    """List every module that a plain install can import."""
+    package = importlib.import_module(get_package_name())
+    modules = pkgutil.walk_packages(package.__path__, f"{package.__name__}.")
+    return [
+        module.name
+        for module in modules
+        if module.name.rpartition(".")[2] not in EXTRA_MODULES
+    ]
+
+
+def test_plain_install() -> None:
+    """Test that only the modules with an extra need one, and that they name it."""
+    package = get_package_name()
+    for module_name in get_plain_modules():
+        importlib.import_module(module_name)
+        print(f"[+] {module_name}")
+
+    for module_name, extra in EXTRA_MODULES.items():
+        try:
+            importlib.import_module(f"{package}.{module_name}")
+        except ImportError as e:
+            assert f'"{package}[{extra}]"' in str(e), f"{module_name}: {e}"
+            print(f"[+] {package}.{module_name} asks for {extra}")
+        else:
+            raise AssertionError(f"{package}.{module_name} imports without {extra}")
 
 
 def test_imports() -> None:
@@ -91,8 +132,11 @@ def main() -> None:
     print(f"Running smoke tests for: {package}")
 
     try:
-        test_imports()
-        test_core_classes()
+        if "--plain" in sys.argv[1:]:
+            test_plain_install()
+        else:
+            test_imports()
+            test_core_classes()
         print("\nAll smoke tests passed!")
     except (ImportError, AssertionError) as e:
         print(f"\nSmoke test failed: {e}", file=sys.stderr)

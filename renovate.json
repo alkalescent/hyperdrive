@@ -79,6 +79,7 @@
         "scipy",
         "ta",
         "torch",
+        "transformers",
         "vectorbt",
         "xgboost"
       ],

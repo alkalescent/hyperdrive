@@ -1,17 +1,18 @@
 NAME := $(shell basename $(CURDIR))
 
 # DEV=1 includes dev dependencies
-UV_SYNC := uv sync $(if $(DEV),--dev,--no-dev)
-UV_SYNC_FROZEN := uv sync --frozen $(if $(DEV),--dev,--no-dev)
+# The jobs here use every extra
+UV_SYNC := uv sync --all-extras $(if $(DEV),--dev,--no-dev)
+UV_SYNC_FROZEN := uv sync --frozen --all-extras $(if $(DEV),--dev,--no-dev)
 # --locked stops when uv.lock is out of date with pyproject.toml instead of
 # re-locking it
-UV_RUN := uv run --locked
+UV_RUN := uv run --locked --all-extras
 
 .PHONY: install ci lint format type smoke test cov clean qr help all
 
 help:
 	@echo "Available targets:"
-	@echo "  install - Install dependencies (DEV=1 for dev deps)"
+	@echo "  install - Install dependencies and all extras (DEV=1 for dev deps)"
 	@echo "  ci      - Install with frozen lock file (DEV=1 for dev deps)"
 	@echo "  lint    - Run ruff linter and formatter check"
 	@echo "  format  - Run ruff formatter"

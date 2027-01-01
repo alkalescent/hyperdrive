@@ -12,16 +12,19 @@ from hashlib import sha256
 
 import numpy as np
 import pandas as pd
-from sklearn.feature_extraction.text import HashingVectorizer
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import classification_report, f1_score, log_loss
-from sklearn.pipeline import Pipeline, make_pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.utils.class_weight import compute_sample_weight
 
 from . import Constants as C
 from .NewsModel import NewsModel
 from .Sentiment import TONES
+from .Utils import extra
+
+with extra("news"):
+    from sklearn.feature_extraction.text import HashingVectorizer
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import classification_report, f1_score, log_loss
+    from sklearn.pipeline import Pipeline, make_pipeline
+    from sklearn.preprocessing import StandardScaler
+    from sklearn.utils.class_weight import compute_sample_weight
 
 # Shares of the articles, from old to new, where validation and the last stretch start
 CUTS = (0.7, 0.85)

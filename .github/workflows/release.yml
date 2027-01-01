@@ -175,7 +175,7 @@ jobs:
         DIST="$RUNNER_TEMP/pypi"
         bash util/fetch_wheel.sh pypi.org files.pythonhosted.org "$VERSION" "$DIST"
         # With its dependencies from PyPI's index, as a user's install takes them.
-        pip install "$DIST"/*.whl
+        pip install "$(echo "$DIST"/*.whl)[all]"
     
     - name: Run smoke tests
       run: python tests/smoke.py

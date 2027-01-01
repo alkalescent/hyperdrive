@@ -70,6 +70,27 @@ Or with uv:
 uv pip install hyperdrive
 ```
 
+This installs what collecting and storing data and most calculations need (28 packages, 0.4 GB). Extras add the rest:
+
+| Extra      | For                                                 | Adds                                                      |
+| ---------- | --------------------------------------------------- | --------------------------------------------------------- |
+| `trade`    | `Exchange`, `Broker`, `OrderGuard`, and `Rebalance` | python-binance, robin-stocks                              |
+| `backtest` | `History`                                           | vectorbt, scikit-learn (0.4 GB)                           |
+| `ml`       | `Precognition`                                      | AutoGluon (1.5 GB, more on Linux)                         |
+| `news`     | `NewsModel` and `NewsTrainer`                       | torch, transformers, scikit-learn (0.6 GB, more on Linux) |
+| `math`     | `smooth` and `generate_icosphere` of `Calculus`     | scipy, icosphere                                          |
+| `sheets`   | `scripts/update_spreadsheet.py`                     | gspread                                                   |
+| `browser`  | the Glassnode client, which is switched off         | selenium                                                  |
+| `all`      | everything above                                    | 279 packages and 2 GB, more on Linux                      |
+
+Name the ones you use, in quotes:
+
+```bash
+pip install "hyperdrive[trade,backtest]" -U
+```
+
+Code that needs a missing extra stops with an `ImportError` that holds the command to install it.
+
 ### From Source
 
 Clone the repository and install in development mode:
@@ -77,7 +98,7 @@ Clone the repository and install in development mode:
 ```bash
 git clone https://github.com/alkalescent/hyperdrive.git
 cd hyperdrive
-make install DEV=1  # Install with dev dependencies
+make install DEV=1  # Install with every extra and the dev dependencies
 ```
 
 ## 🚀 Examples
@@ -133,7 +154,7 @@ Much of this code is still closed-source, but you can take a look at the [`Histo
 
 ### 3. Backtesting a strategy
 
-We use [_vectorbt_](https://vectorbt.dev/) to backtest strategies.
+We use [_vectorbt_](https://vectorbt.dev/) to backtest strategies. It comes with `pip install "hyperdrive[backtest]"`.
 
 ```python
 from hyperdrive import Constants as C
@@ -230,6 +251,7 @@ This example finds its signals in hindsight: they use prices from after each tra
 
 Pre-requisites:
 
+- `pip install "hyperdrive[trade]"`
 - a Binance.US API key and its secret, with permission to trade
 
 Environment Variables:
@@ -288,7 +310,7 @@ print(changes[[C.TIME, C.COSINE, C.JACCARD]])
 A later value never changes an earlier result. The page views of a day are known after it ends, a score at the day's close, and a filing may come after the close of its day.
 
 - **News Archive**: `scripts/update_news.py polygon` (or `alpaca`) stores every article of the past week in your bucket, one file per day and provider. Add a first day, as in `2025-06-01`, to fill in the history. `sec` does the same for the earnings releases of all companies, and `sec-all` for their releases on every item of an 8-K. A day takes one request for each 8-K filing, about 230 on a usual day
-- **News Model**: `NewsModel().score_articles(articles, {"TSLA": "Tesla"})` scores each article for its company, by its title and summary, with a [pinned open model](https://huggingface.co/MoritzLaurer/deberta-v3-base-zeroshot-v2.0-c), after `pip install 'hyperdrive[news]'`. `NewsTrainer` fits a light classifier on top of it to a provider's own labels, and measures how well they agree
+- **News Model**: `NewsModel().score_articles(articles, {"TSLA": "Tesla"})` scores each article for its company, by its title and summary, with a [pinned open model](https://huggingface.co/MoritzLaurer/deberta-v3-base-zeroshot-v2.0-c), after `pip install "hyperdrive[news]"`. `NewsTrainer` fits a light classifier on top of it to a provider's own labels, and measures how well they agree
 - **Scores Only**: `analyst.get_score_table(articles, NewsModel().revision)` keeps the daily scores apart from the articles, without any title, text, link, or article number
 - **Press Releases**: `Edgar().get_releases("TSLA", item="2.02")` returns the earnings releases attached to 8-K filings, with the time in UTC at which the SEC took them
 - **Text Models**: `analyst.get_text_score(text, scorer)` scores a text with your own model, a function that returns a score from -1 to 1 for each passage of a list
@@ -429,7 +451,7 @@ Available data collection workflows:
 
 MIT License. See [LICENSE](LICENSE) for details.
 
-The packages that pip installs with it keep their own licenses. Two of them ask for more than a notice:
+The packages that pip installs with it keep their own licenses. Two of them, each in an extra, ask for more than a notice:
 
-- **vectorbt**: [Apache 2.0 with the Commons Clause](https://github.com/polakowo/vectorbt/blob/master/LICENSE.md), which forbids selling a product or service whose value comes entirely or substantially from it
-- **icosphere**: [LGPL 2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)
+- **vectorbt** (`backtest`): [Apache 2.0 with the Commons Clause](https://github.com/polakowo/vectorbt/blob/master/LICENSE.md), which forbids selling a product or service whose value comes entirely or substantially from it
+- **icosphere** (`math`): [LGPL 2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)

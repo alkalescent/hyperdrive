@@ -15,11 +15,14 @@ from time import monotonic, sleep
 from typing import Any
 
 import requests
-from binance import Client
-from binance.exceptions import BinanceAPIException
 from dotenv import find_dotenv, load_dotenv
 
 from . import Constants as C
+from .Utils import extra
+
+with extra("trade"):
+    from binance import Client
+    from binance.exceptions import BinanceAPIException
 
 load_dotenv(find_dotenv("config.env"))
 

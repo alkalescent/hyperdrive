@@ -1,13 +1,29 @@
 """Tests for the Utils module."""
 
+import importlib
 import os
 
 import pytest
 
 from hyperdrive import Constants as C
-from hyperdrive.Utils import SwissArmyKnife
+from hyperdrive.Utils import SwissArmyKnife, extra
 
 knife = SwissArmyKnife()
+
+
+def test_extra_names_the_command() -> None:
+    """A missing library ends in the command that installs it."""
+    with pytest.raises(ImportError, match=r'pip install "hyperdrive\[ml\]"') as raised:
+        with extra("ml"):
+            importlib.import_module("no_such_library")
+    assert raised.value.name == "no_such_library"
+
+
+def test_extra_leaves_other_errors_alone() -> None:
+    """Installing an extra does not mend a library that fails to load."""
+    with pytest.raises(ImportError, match="^broken$"):
+        with extra("ml"):
+            raise ImportError("broken")
 
 
 class Bucket:
