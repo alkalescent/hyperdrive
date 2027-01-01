@@ -1,6 +1,7 @@
 """Tests for the text of company reports from EDGAR. All filings are made up."""
 
 import logging
+import os
 import re
 from collections.abc import Generator
 from datetime import UTC, datetime
@@ -550,7 +551,7 @@ class TestMarketReleases:
         path = source.save_market_news("2026-04-01")
 
         folder = "sec_all" if every_item else "sec"
-        assert path == f"data/news/{folder}/2026-04-01.csv"
+        assert path == os.path.join("data", "news", folder, "2026-04-01.csv")
         saved = source.writer.save_csv.call_args.args[1]
         assert len(saved) == (3 if every_item else 2)
         assert saved[C.TIME].iloc[0] == "2026-03-31 22:05:09"
