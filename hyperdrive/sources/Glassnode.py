@@ -53,8 +53,9 @@ class Glassnode(BitcoinData):
 # The Glassnode client below stopped working on 2026-08-24, when its browser
 # login did. BitcoinData computes the same S2F ratio and difficulty ribbon from
 # block headers, and Bitview serves SOPR. To bring the client back, uncomment it
-# with its imports at the top, the standardize methods in MarketData, and its
-# tests, and drop the class of the same name above.
+# with its imports at the top, the `browser` extra in pyproject.toml, the
+# standardize methods in MarketData, and its tests, and drop the class of the
+# same name above.
 #
 # class Glassnode(MarketData):
 #     """Market data provider for Glassnode crypto analytics API."""

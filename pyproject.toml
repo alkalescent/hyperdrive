@@ -69,9 +69,10 @@ math = [
 ]
 # scripts/update_spreadsheet.py
 sheets = ["gspread>=6.2.1"]
-# The Glassnode client that is commented out in sources/Glassnode.py
-browser = ["selenium>=4.27.1"]
-all = ["hyperdrive[trade,backtest,ml,news,math,sheets,browser]"]
+# For the Glassnode client that is commented out in sources/Glassnode.py. Both
+# return together: uncomment this, and add `browser` to `all`.
+# browser = ["selenium>=4.27.1"]
+all = ["hyperdrive[trade,backtest,ml,news,math,sheets]"]
 
 [dependency-groups]
 # Every entry has a version, since Renovate skips one without, also when a
