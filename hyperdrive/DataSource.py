@@ -442,6 +442,24 @@ class MarketData:
                 filenames.append(filename)
         return filenames
 
+    def _save_series(
+        self,
+        filename: str,
+        fetch: Callable[..., pd.DataFrame],
+        date_format: str,
+        **kwargs: Any,
+    ) -> str | None:
+        """Merge fetched rows into the stored file of a series without symbols."""
+        if os.path.exists(filename):
+            os.remove(filename)
+        df = self.reader.update_df(
+            filename, fetch(**kwargs), C.TIME, date_format, missing_ok=False
+        )
+        self.writer.update_csv(filename, df)
+        if os.path.exists(filename):
+            return filename
+        return None
+
     def get_unemployment_rate(
         self, timeframe: str = "max", **kwargs: Any
     ) -> pd.DataFrame:
@@ -487,19 +505,9 @@ class MarketData:
             Path to saved file, or None if save failed.
         """
         filename = self.finder.get_unemployment_path()
-        if os.path.exists(filename):
-            os.remove(filename)
-        df = self.reader.update_df(
-            filename,
-            self.get_unemployment_rate(**kwargs),
-            C.TIME,
-            "%Y-%m",
-            missing_ok=False,
+        return self._save_series(
+            filename, self.get_unemployment_rate, "%Y-%m", **kwargs
         )
-        self.writer.update_csv(filename, df)
-        if os.path.exists(filename):
-            return filename
-        return None
 
     # Field names of the vendor client commented out in sources/Glassnode.py.
     # def standardize_s2f_ratio(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -550,18 +558,7 @@ class MarketData:
             Path to saved file, or None if save failed.
         """
         filename = self.finder.get_s2f_path()
-
-        if os.path.exists(filename):
-            os.remove(filename)
-
-        df = self.reader.update_df(
-            filename, self.get_s2f_ratio(**kwargs), C.TIME, C.DATE_FMT, missing_ok=False
-        )
-
-        self.writer.update_csv(filename, df)
-        if os.path.exists(filename):
-            return filename
-        return None
+        return self._save_series(filename, self.get_s2f_ratio, C.DATE_FMT, **kwargs)
 
     # Field names of the vendor client commented out in sources/Glassnode.py.
     # def standardize_diff_ribbon(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -620,22 +617,7 @@ class MarketData:
             Path to saved file, or None if save failed.
         """
         filename = self.finder.get_diff_ribbon_path()
-
-        if os.path.exists(filename):
-            os.remove(filename)
-
-        df = self.reader.update_df(
-            filename,
-            self.get_diff_ribbon(**kwargs),
-            C.TIME,
-            C.DATE_FMT,
-            missing_ok=False,
-        )
-
-        self.writer.update_csv(filename, df)
-        if os.path.exists(filename):
-            return filename
-        return None
+        return self._save_series(filename, self.get_diff_ribbon, C.DATE_FMT, **kwargs)
 
     def standardize_sopr(self, df: pd.DataFrame) -> pd.DataFrame:
         """Standardize SOPR (Spent Output Profit Ratio) data.
@@ -683,18 +665,7 @@ class MarketData:
             Path to saved file, or None if save failed.
         """
         filename = self.finder.get_sopr_path()
-
-        if os.path.exists(filename):
-            os.remove(filename)
-
-        df = self.reader.update_df(
-            filename, self.get_sopr(**kwargs), C.TIME, C.DATE_FMT, missing_ok=False
-        )
-
-        self.writer.update_csv(filename, df)
-        if os.path.exists(filename):
-            return filename
-        return None
+        return self._save_series(filename, self.get_sopr, C.DATE_FMT, **kwargs)
 
     def standardize_ndx(self, df: pd.DataFrame) -> pd.DataFrame:
         """Standardize NDX (Nasdaq-100) constituency data.
