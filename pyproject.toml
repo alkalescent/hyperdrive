@@ -126,9 +126,16 @@ exclude-newer = "7 days"
 # Without this line uv.lock also keeps an old one for 3.11.0 to 3.11.4. It applies
 # to this repository alone: pip still installs the package on those.
 environments = ["python_full_version >= '3.11.5'"]
-# Repaired versions that AutoGluon 1.5.0 refuses. It uses pyarrow only to read and
-# write Parquet files. Remove this when AutoGluon allows them.
-override-dependencies = ["pyarrow>=26.0.1,<27"]
+# Versions that AutoGluon 1.5.0 refuses, though it works with them. Remove each
+# one when AutoGluon allows it.
+override-dependencies = [
+    # 26.0.1 repairs the Brotli decoder. AutoGluon reads and writes Parquet files
+    # with it.
+    "pyarrow>=26.0.1,<27",
+    # 0.2.7 imports pkg_resources, which the repaired setuptools no longer has.
+    # AutoGluon searches parameters with it.
+    "hyperopt>=0.3.0,<0.4",
+]
 
 [tool.ruff]
 target-version = "py311"
