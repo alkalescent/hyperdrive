@@ -374,8 +374,7 @@ def test_a_token_that_can_write_stays_off_the_disk() -> None:
         if step.get("uses", "").startswith("actions/checkout@")
         and step.get("with", {}).get("persist-credentials") is not False
     ]
-    # This one pushes the tag, and installs nothing.
-    assert kept == [("release", "version")]
+    assert kept == []
 
 
 def test_actions_are_pinned_to_a_commit() -> None:
