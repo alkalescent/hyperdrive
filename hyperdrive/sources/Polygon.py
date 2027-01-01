@@ -2,6 +2,8 @@
 
 import os
 from collections.abc import Callable, Generator, Iterator
+from datetime import date as Date
+from datetime import timedelta
 from time import sleep
 from typing import Any
 
@@ -150,50 +152,102 @@ class Polygon(MarketData):
 
         Returns:
             DataFrame from old to new with [SYMBOL, TIME, ARTICLE, PUBLISHER, TITLE,
-            LINK, SENTIMENT, REASON] columns. TIME is the publication in UTC.
-            SENTIMENT is positive, neutral, negative, or empty.
+            SUMMARY, LINK, SENTIMENT, REASON] columns. TIME is the publication in
+            UTC. SENTIMENT is positive, neutral, negative, or empty.
         """
 
         def _get_news(symbol: str, timeframe: str = "max") -> pd.DataFrame:
-            def _get_row(news: Any) -> dict[str, Any]:
-                # An article has one insight for each stock that it is about
-                insights = {item.ticker: item for item in news.insights or []}
-                insight = insights.get(symbol)
-                return {
+            start, _ = self.traveller.convert_dates(timeframe)
+            articles = self._list_news(str(start), symbol=symbol)
+            return self._standardize_news([(news, symbol) for news in articles])
+
+        return self.try_again(
+            func=_get_news, symbol=symbol, timeframe=timeframe, **kwargs
+        )
+
+    def get_market_news(self, date: str, **kwargs: Any) -> pd.DataFrame:
+        """Fetch a day's news articles about every stock and coin in one pass.
+
+        Args:
+            date: Day in UTC (YYYY-MM-DD).
+            **kwargs: Additional arguments.
+
+        Returns:
+            DataFrame as from get_news. An article has one row for each symbol that
+            it names, and one row with an empty symbol if it names none.
+        """
+
+        def _get_market_news(date: str) -> pd.DataFrame:
+            after = Date.fromisoformat(date) + timedelta(days=1)
+            pairs = []
+            for news in self._list_news(date, before=str(after)):
+                judged = [insight.ticker for insight in news.insights or []]
+                symbols = dict.fromkeys([*(news.tickers or []), *judged])
+                pairs += [(news, symbol) for symbol in symbols or [None]]
+            return self._standardize_news(pairs)
+
+        return self.try_again(func=_get_market_news, date=date, **kwargs)
+
+    def get_news_days(self, since: str = "") -> list[str]:
+        """List the days whose news can be collected, up to yesterday in UTC.
+
+        Args:
+            since: First day (default: a week ago). The free plan starts two years
+                ago, whatever the day given here.
+
+        Returns:
+            Days from old to new (YYYY-MM-DD).
+        """
+        first = str(self.traveller.convert_dates(C.POLY_FREE_HISTORY)[0])
+        days = super().get_news_days(since)
+        return [day for day in days if day >= first or not self.free]
+
+    def _list_news(
+        self, start: str, before: str | None = None, symbol: str | None = None
+    ) -> list[Any]:
+        """List articles from old to new, within the limit of the plan."""
+        self.obey_free_limit(C.POLY_FREE_DELAY)
+        try:
+            response = self.paginate(
+                self.client.list_ticker_news(
+                    symbol,
+                    published_utc_gte=start,
+                    published_utc_lt=before,
+                    order="asc",
+                    sort="published_utc",
+                    limit=C.POLY_MAX_LIMIT,
+                ),
+                lambda news: {C.ARTICLE: news},
+            )
+        finally:
+            self.log_api_call_time()
+        return [item[C.ARTICLE] for item in response]
+
+    def _standardize_news(self, pairs: list[tuple[Any, str | None]]) -> pd.DataFrame:
+        """Build a row for each pair of an article and a symbol."""
+        rows = []
+        for news, symbol in pairs:
+            # An article has one insight for each stock that it is about
+            insights = {item.ticker: item for item in news.insights or []}
+            insight = insights.get(symbol)
+            rows.append(
+                {
                     C.SYMBOL: symbol,
                     C.TIME: news.published_utc,
                     C.ARTICLE: news.id,
                     C.PUBLISHER: news.publisher.name if news.publisher else None,
                     C.TITLE: news.title,
+                    C.SUMMARY: news.description,
                     C.LINK: news.article_url,
                     C.SENTIMENT: insight.sentiment if insight else None,
                     C.REASON: insight.sentiment_reasoning if insight else None,
                 }
-
-            self.obey_free_limit(C.POLY_FREE_DELAY)
-            try:
-                start, _ = self.traveller.convert_dates(timeframe)
-                response = self.paginate(
-                    self.client.list_ticker_news(
-                        symbol,
-                        published_utc_gte=str(start),
-                        order="asc",
-                        sort="published_utc",
-                        limit=C.POLY_MAX_LIMIT,
-                    ),
-                    _get_row,
-                )
-            finally:
-                self.log_api_call_time()
-            columns = [C.SYMBOL, C.TIME, C.ARTICLE, C.PUBLISHER, C.TITLE, C.LINK]
-            columns = pd.Index([*columns, C.SENTIMENT, C.REASON])
-            df = pd.DataFrame(response, columns=columns)
-            df[C.TIME] = pd.to_datetime(df[C.TIME], utc=True).dt.tz_localize(None)
-            return df
-
-        return self.try_again(
-            func=_get_news, symbol=symbol, timeframe=timeframe, **kwargs
-        )
+            )
+        columns = [C.SYMBOL, C.TIME, C.ARTICLE, C.PUBLISHER, C.TITLE, C.SUMMARY]
+        columns = pd.Index([*columns, C.LINK, C.SENTIMENT, C.REASON])
+        df = pd.DataFrame(rows, columns=columns)
+        df[C.TIME] = pd.to_datetime(df[C.TIME], utc=True).dt.tz_localize(None)
+        return df
 
     def get_ohlc(
         self, symbol: str = "", timeframe: str = "max", **kwargs: Any

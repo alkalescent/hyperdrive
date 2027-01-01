@@ -8,7 +8,7 @@ a module of its own in sources/, and is imported from here.
 import logging
 import os
 from collections.abc import Callable, Generator, Iterable
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from io import StringIO
 from time import sleep, time
 from typing import Any
@@ -459,6 +459,66 @@ class MarketData:
         if os.path.exists(filename):
             return filename
         return None
+
+    def get_market_news(self, date: str, **kwargs: Any) -> pd.DataFrame:
+        """Get the stored news articles of a day, on every stock and coin.
+
+        Args:
+            date: Day in UTC (YYYY-MM-DD).
+            **kwargs: Additional arguments for subclass implementations.
+
+        Returns:
+            DataFrame with the columns of the provider's get_news. An article has one
+            row for each symbol that it names.
+        """
+        df = self.reader.load_csv(self.finder.get_news_path(date, self.provider))
+        for column in self.get_indexer({C.TIME, C.UPDATED}, df.columns):
+            df[column] = pd.to_datetime(df[column])
+        if C.ARTICLE in df:
+            # The IDs of some providers are numbers
+            df[C.ARTICLE] = df[C.ARTICLE].astype(str)
+        return df
+
+    def get_news_days(self, since: str = "") -> list[str]:
+        """List the days whose news can be collected, up to yesterday in UTC.
+
+        Args:
+            since: First day (default: a week ago, since providers list some
+                articles late and change others).
+
+        Returns:
+            Days from old to new (YYYY-MM-DD).
+        """
+        last = datetime.now(UTC).date() - timedelta(days=1)
+        first = since or last - timedelta(days=C.NEWS_DAYS - 1)
+        return pd.date_range(first, last).strftime(C.DATE_FMT).tolist()
+
+    def save_market_news(self, date: str, **kwargs: Any) -> str | None:
+        """Add the news articles of a day to those already stored.
+
+        A stored article keeps its text and time. A new request fills its empty
+        columns, such as a sentiment that came later, and adds later versions as rows
+        of their own if the provider gives their time.
+
+        Args:
+            date: Day in UTC (YYYY-MM-DD).
+            **kwargs: Arguments passed to get_market_news.
+
+        Returns:
+            Path to the saved file, or None if the day has no articles.
+        """
+        filename = self.finder.get_news_path(date, self.provider)
+        if os.path.exists(filename):
+            os.remove(filename)
+        old = MarketData.get_market_news(self, date)
+        new = self.get_market_news(date=date, **kwargs)
+        df = new if old.empty else pd.concat([old, new], ignore_index=True)
+        keys = [key for key in (C.SYMBOL, C.ARTICLE, C.UPDATED) if key in new]
+        df = df.groupby(keys, sort=False, dropna=False, as_index=False).first()
+        df = df[new.columns].sort_values(C.TIME, kind="stable", ignore_index=True)
+        for column in self.get_indexer({C.TIME, C.UPDATED}, df.columns):
+            df[column] = df[column].dt.strftime("%Y-%m-%d %H:%M:%S")
+        return filename if self.writer.save_csv(filename, df) else None
 
     def get_unemployment_rate(
         self, timeframe: str = "max", **kwargs: Any

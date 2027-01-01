@@ -287,6 +287,10 @@ print(changes[[C.TIME, C.COSINE, C.JACCARD]])
 
 A later value never changes an earlier result. The page views of a day are known after it ends, a score at the day's close, and a filing may come after the close of its day.
 
+- **News Archive**: `scripts/update_news.py polygon` (or `alpaca`) stores every article of the past week in your bucket, one file per day and provider. Add a first day, as in `2025-06-01`, to fill in the history
+- **News Model**: `NewsModel().score_articles(articles, {"TSLA": "Tesla"})` scores each title for its company with a [pinned open model](https://huggingface.co/MoritzLaurer/deberta-v3-base-zeroshot-v2.0-c), after `pip install 'hyperdrive[news]'`. `NewsTrainer` fits a light classifier on top of it to a provider's own labels, and measures how well they agree
+- **Scores Only**: `analyst.get_score_table(articles, NewsModel().revision)` keeps the daily scores apart from the articles, without any title, text, link, or article number
+- **Press Releases**: `Edgar().get_releases("TSLA", item="2.02")` returns the earnings releases attached to 8-K filings, with the time in UTC at which the SEC took them
 - **Text Models**: `analyst.get_text_score(text, scorer)` scores a text with your own model, a function that returns a score from -1 to 1 for each passage of a list
 - **Delisted Companies**: `Edgar` takes their CIK, the SEC's company number, in place of a symbol
 - **Crypto**: `AlternativeMe().get_fear_greed()` returns the daily [Crypto Fear and Greed index](https://alternative.me/crypto/fear-and-greed-index/) of alternative.me, which asks to be named next to any display of its data
@@ -416,6 +420,7 @@ Available data collection workflows:
 - [![Intraday](https://github.com/alkalescent/hyperdrive/workflows/Intraday/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AIntraday) (from Polygon)
 - [![Dividends](https://github.com/alkalescent/hyperdrive/workflows/Dividends/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3ADividends) (from Polygon)
 - [![Splits](https://github.com/alkalescent/hyperdrive/workflows/Splits/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3ASplits) (from Polygon)
+- [![News](https://github.com/alkalescent/hyperdrive/workflows/News/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3ANews) (from Polygon and Alpaca)
 - [![Indicators](https://github.com/alkalescent/hyperdrive/workflows/Indicators/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AIndicators) (from Bitcoin's block headers and Bitview)
 - [![Indices](https://github.com/alkalescent/hyperdrive/workflows/Indices/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AIndices) (from Nasdaq and Wikipedia)
 <!-- Off since 2026-12-31 (.github/workflows/unrate.yml): [![Unemployment](https://github.com/alkalescent/hyperdrive/workflows/Unemployment/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AUnemployment) (from Bureau of Labor Statistics) -->

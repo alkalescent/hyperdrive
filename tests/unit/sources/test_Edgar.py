@@ -90,11 +90,70 @@ An exhibit.
 </DOCUMENT>"""
 
 
+NEWS_SUBMISSION = f"""<SEC-DOCUMENT>0000001234-26-000009.txt : 20260401
+<DOCUMENT>
+<TYPE>8-K
+<SEQUENCE>1
+<FILENAME>news.htm
+<TEXT>
+<html><body><p>Item 2.02 Results. The release is attached as EX-99.1.</p></body></html>
+</TEXT>
+</DOCUMENT>
+<DOCUMENT>
+<TYPE>EX-10.1
+<TEXT>
+<html><body><p>A contract.</p></body></html>
+</TEXT>
+</DOCUMENT>
+<DOCUMENT>
+<TYPE>EX-99.1
+<SEQUENCE>2
+<FILENAME>release.htm
+<DESCRIPTION>PRESS RELEASE
+<TEXT>
+<html><head><title>x-ex99</title></head><body><p>Lamps Inc. reports</p>
+<p>{MDA_TEXT}</p></body></html>
+</TEXT>
+</DOCUMENT>
+<DOCUMENT>
+<TYPE>EX-99.1
+<FILENAME>release.pdf
+<TEXT>
+<PDF>
+begin 644 release.pdf
+M)5!$1BTQ
+end
+</PDF>
+</TEXT>
+</DOCUMENT>
+<DOCUMENT>
+<TYPE>EX-99.1
+<TEXT>
+<html><body><p>Slides of the call</p></body></html>
+</TEXT>
+</DOCUMENT>
+<DOCUMENT>
+<TYPE>GRAPHIC
+<FILENAME>logo.jpg
+<TEXT>
+begin 644 logo.jpg
+M_]C_X
+end
+</TEXT>
+</DOCUMENT>"""
+
+
 def get_index_page(filings: list[tuple[str, str, str, str, str]]) -> dict[str, Any]:
     """Build one page of EDGAR's list of a company's filings."""
     names = "form filingDate reportDate accessionNumber primaryDocument".split()
     columns = zip(*filings, strict=True)
     page = {name: list(column) for name, column in zip(names, columns, strict=True)}
+    # The list knows no hour before the year 2000, and writes the day's start
+    page["acceptanceDateTime"] = [
+        f"{day}T05:00:00.000Z" if day < "2000" else f"{day}T20:05:09.000Z"
+        for day in page["filingDate"]
+    ]
+    page["items"] = ["2.02,9.01" if form == "8-K" else "" for form in page["form"]]
     return {**page, "size": [100] * len(filings)}
 
 
@@ -119,6 +178,7 @@ def mock_sec(mock_env_vars: None) -> Generator[responses.RequestsMock, None, Non
         quarter = "".join(f"<p>{line}</p>" for line in QUARTERLY_LINES.split("\n"))
         rsps.get(f"{FOLDER}/000000123426000002/q1.htm", body=quarter)
         rsps.get(f"{FOLDER}/0000001234-96-000001.txt", body=OLD_SUBMISSION)
+        rsps.get(f"{FOLDER}/0000001234-26-000009.txt", body=NEWS_SUBMISSION)
         yield rsps
 
 
@@ -272,7 +332,13 @@ class TestFilings:
         assert df[C.DOCUMENT].tolist() == ["", "annual.htm", "q1.htm"]
         assert df[C.ACCESSION].iloc[0] == "0000001234-96-000001"
         columns = [C.TIME, C.CIK, C.FORM, C.PERIOD, C.ACCESSION, C.DOCUMENT]
-        assert list(df.columns) == columns
+        assert list(df.columns) == [*columns, C.ITEMS, C.ACCEPTED]
+        # Without an hour, a filing counts from the end of its day in New York
+        assert df[C.ACCEPTED].astype(str).tolist() == [
+            "1996-03-02 05:00:00",
+            "2026-02-01 20:05:09",
+            "2026-05-01 20:05:09",
+        ]
 
     def test_get_filings_in_a_timeframe(
         self, edgar: Edgar, mock_sec: responses.RequestsMock
@@ -306,6 +372,58 @@ class TestFilings:
         similar = Analyst().compare_filings(df, C.MDA)
         assert similar[C.COSINE].isna().tolist() == [True, False, True]
         assert similar[C.COSINE].iloc[1] > 0.9
+
+
+class TestReleases:
+    """Tests for the press releases attached to 8-K filings."""
+
+    @pytest.mark.parametrize("item", ["", "2.02"])
+    def test_get_releases(
+        self, edgar: Edgar, mock_sec: responses.RequestsMock, item: str
+    ) -> None:
+        """Test each exhibit 99 is a row, without the filing, contracts, and files."""
+        df = edgar.get_releases("1234", item=item)
+
+        # Some filings give two releases the same name
+        assert df[C.EXHIBIT].tolist() == ["EX-99.1", "EX-99.1"]
+        assert df[C.TEXT].tolist() == [
+            f"Lamps Inc. reports\n{MDA_TEXT.strip()}",
+            "Slides of the call",
+        ]
+        assert df.iloc[0].drop([C.EXHIBIT, C.TEXT]).to_dict() == {
+            C.TIME: pd.Timestamp("2026-04-01 20:05:09"),
+            C.CIK: 1234,
+            C.FORM: "8-K",
+            C.PERIOD: pd.Timestamp("2026-04-01"),
+            C.ACCESSION: "0000001234-26-000009",
+            C.ITEMS: "2.02,9.01",
+        }
+
+    def test_another_item_sends_no_request(
+        self, edgar: Edgar, mock_sec: responses.RequestsMock
+    ) -> None:
+        """Test a filing on other items is not fetched, nor one like 12.02."""
+        for item in ("5.02", "2.0"):
+            assert edgar.get_releases("1234", item=item).empty
+        urls = [str(call.request.url) for call in mock_sec.calls]
+        assert not any("Archives" in url for url in urls)
+
+    @pytest.mark.parametrize(
+        ("kind", "found"),
+        [("EX-99", True), ("ex-99.01", True), ("EX-99.A", True), ("EX-9", False)],
+    )
+    def test_numbered_forms(
+        self,
+        edgar: Edgar,
+        mock_sec: responses.RequestsMock,
+        kind: str,
+        found: bool,
+    ) -> None:
+        """Test the names that companies give the exhibit, in a plain text."""
+        body = f"<DOCUMENT>\n<TYPE>{kind}\n<TEXT>\nNews\n</TEXT>\n</DOCUMENT>"
+        mock_sec.get(f"{FOLDER}/0000001234-05-000001.txt", body=body)
+        releases = edgar.get_filing_releases(1234, "0000001234-05-000001")
+        assert releases == ([(kind.upper(), "News")] if found else [])
 
 
 class TestPlainText:

@@ -63,6 +63,41 @@ def test_rebalance_runs_hourly_across_utc_midnight() -> None:
     assert workflow["jobs"]["build"]["timeout-minutes"] == 240
 
 
+def test_jobs_with_one_polygon_key_take_turns() -> None:
+    """Each planned start comes after the time limit of the one before it."""
+    slots = []
+    for name in ("dividends", "splits", "ohlc", "intraday", "news"):
+        (schedule,) = WORKFLOWS[name][True]["schedule"]
+        minute, hour, *_ = schedule["cron"].split()
+        start = int(hour) * 60 + int(minute)
+        (job,) = (
+            job
+            for job in WORKFLOWS[name]["jobs"].values()
+            if "secrets.POLYGON }" in str(job)
+        )
+        slots.append((start, start + job["timeout-minutes"]))
+    slots.sort()
+    starts = [start for start, _ in slots] + [slots[0][0] + 24 * 60]
+    ends = [end for _, end in slots]
+    assert all(end <= later for end, later in zip(ends, starts[1:], strict=True))
+
+
+def test_news_jobs_get_the_keys_of_their_provider_only() -> None:
+    """The paper account reads the news, and the date reaches no shell code."""
+    jobs = WORKFLOWS["news"]["jobs"]
+    keys = {"polygon": {"POLYGON"}, "alpaca": {"ALPACA_PAPER", "ALPACA_PAPER_SECRET"}}
+    assert jobs.keys() == keys.keys()
+    for provider, job in jobs.items():
+        run = job["steps"][-1]
+        secrets = set(re.findall(r"secrets\.(\w+)", str(job)))
+        assert {key for key in secrets if "AWS" not in key} == {
+            "S3_BUCKET",
+            *keys[provider],
+        }
+        assert run["env"]["SINCE"] == "${{ inputs.since }}"
+        assert run["run"].endswith(f'scripts/update_news.py {provider} "$SINCE"')
+
+
 @pytest.mark.parametrize("opens", [timedelta(hours=14.5), timedelta(hours=13.5)])
 def test_a_late_start_reaches_every_session(opens: timedelta) -> None:
     """A delay that all planned starts share leaves one in each day's session.

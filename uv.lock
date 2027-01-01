@@ -1441,6 +1441,12 @@ dependencies = [
     { name = "vectorbt" },
 ]
 
+[package.optional-dependencies]
+news = [
+    { name = "torch" },
+    { name = "transformers" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "autogluon" },
@@ -1485,8 +1491,11 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.15.3" },
     { name = "selenium", specifier = ">=4.27.1" },
     { name = "ta", specifier = ">=0.11.0" },
+    { name = "torch", marker = "extra == 'news'", specifier = ">=2.6" },
+    { name = "transformers", marker = "extra == 'news'", specifier = ">=4.56" },
     { name = "vectorbt", specifier = ">=0.28.0" },
 ]
+provides-extras = ["news"]
 
 [package.metadata.requires-dev]
 dev = [

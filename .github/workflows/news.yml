@@ -1,0 +1,74 @@
+# This workflow will automatically update data files
+# For more information see: https://help.github.com/en/actions/reference/events-that-trigger-workflows#scheduled-events-schedule
+
+name: News
+
+on:
+  schedule:
+    - cron: "45 0 * * *"
+    # 8:45pm EDT, 7:45pm EST
+  workflow_dispatch:
+    inputs:
+      since:
+        description: First day to fill in, such as 2025-01-31. Empty for the last week
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  polygon:
+    runs-on: ubuntu-latest
+    # Ends before dividends start, which use the same key. A run that fills in days
+    # and reaches the limit is started again with the same date, and goes on there.
+    timeout-minutes: 330
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup
+
+      - name: Install dependencies
+        run: make ci
+
+      - name: Update news from Polygon
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          POLYGON: ${{ secrets.POLYGON }}
+          SINCE: ${{ inputs.since }}
+        run: uv run --frozen --no-dev python scripts/update_news.py polygon "$SINCE"
+
+  alpaca:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup
+
+      - name: Install dependencies
+        run: make ci
+
+      - name: Update news from Alpaca
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          ALPACA_PAPER: ${{ secrets.ALPACA_PAPER }}
+          ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+          SINCE: ${{ inputs.since }}
+        run: uv run --frozen --no-dev python scripts/update_news.py alpaca "$SINCE"

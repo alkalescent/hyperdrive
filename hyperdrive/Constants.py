@@ -55,6 +55,7 @@ DIV_DIR = "dividends"
 SPLT_DIR = "splits"
 OHLC_DIR = "ohlc"
 SENT_DIR = "sentiment"
+NEWS_DIR = "news"
 INTRA_DIR = "intraday"
 IDX_DIR = "indices"
 # providers
@@ -106,13 +107,17 @@ DELTA = "Delta"
 VIEWS = "Views"
 FEAR_GREED = "FearGreed"  # from 0, extreme fear, to 100, extreme greed
 SCORE = "Score"
+REVISION = "Revision"
 COUNT = "Count"
 
 # News
 ARTICLE = "Article"  # the provider's ID
 PUBLISHER = "Publisher"
 TITLE = "Title"
+SUMMARY = "Summary"
+CONTENT = "Content"  # the whole article
 LINK = "Link"
+UPDATED = "Updated"  # when this version of an article came out
 SENTIMENT = "Sentiment"
 REASON = "Reason"
 
@@ -126,6 +131,9 @@ TEXT = "Text"
 RISKS = "Risks"  # Risk Factors
 MDA = "MDA"  # Management's Discussion and Analysis
 REPORT_FORMS = ("10-K", "10-Q")
+ITEMS = "Items"  # numbers of what an 8-K reports, such as 2.02
+EXHIBIT = "Exhibit"
+ACCEPTED = "Accepted"  # when the SEC took a filing
 MIN_PART_WORDS = 20
 COSINE = "Cosine"
 JACCARD = "Jaccard"
@@ -204,12 +212,16 @@ DEFAULT_RETRIES = 2
 DEFAULT_DELAY = 2
 POLY_FREE_DELAY = 13
 POLY_MAX_LIMIT = 1000
+POLY_FREE_HISTORY = "2y"  # of news
 POLY_MAX_AGGS_LIMIT = 50000
 FEW = 3
 FEW_DAYS = str(FEW) + "d"
+NEWS_DAYS = 7  # that a daily run asks for again
 SCRIPT_FAILURE_THRESHOLD = 0.95
 
 ALPACA_FREE_DELAY = 0.5
+ALPACA_NEWS_LIMIT = 50  # articles in a reply
+ALPACA_NEWS_START = "2015-01-01"
 # Wikimedia takes 10 requests a minute from a User-Agent that names no contact
 WIKI_FREE_DELAY = 6
 # The SEC takes 10 requests a second from one user, all programs together
@@ -447,6 +459,18 @@ class PathFinder:
         # A title can hold characters that a file name cannot, such as / and :
         name = quote(article.replace(" ", "_"), safe="")
         return os.path.join(DATA_DIR, SENT_DIR, WIKI_DIR, f"{name}.csv")
+
+    def get_news_path(self, date: str, provider: str = POLY_DIR) -> str:
+        """Get the path to the news articles that a provider lists under a day.
+
+        Args:
+            date: Day in UTC (YYYY-MM-DD).
+            provider: Data provider directory name.
+
+        Returns:
+            Path to the articles CSV file.
+        """
+        return os.path.join(DATA_DIR, NEWS_DIR, folders[provider], f"{date}.csv")
 
     def get_fear_greed_path(self) -> str:
         """Get the path to the Crypto Fear and Greed index CSV.

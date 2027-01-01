@@ -44,6 +44,8 @@ def test_imports() -> None:
         "History",
         "Precognition",
         "Sentiment",
+        "NewsModel",
+        "NewsTrainer",
         "Storage",
         "Broker",
         "Constants",

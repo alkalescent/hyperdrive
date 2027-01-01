@@ -1025,3 +1025,106 @@ def test_simple_data_scripts_save(
         runpy.run_path(f"scripts/update_{script}.py", run_name="__main__")
 
     getattr(source.return_value, save).assert_called_once_with(**options)
+
+
+class TestUpdateNews:
+    """Tests for the daily news and for filling in its history."""
+
+    DAYS = [f"2026-12-{day:02}" for day in range(1, 31)]
+
+    def run(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        days: list[str],
+        replies: list[Any],
+        since: str = "",
+        stored: tuple[str, ...] = (),
+        provider: str = "polygon",
+    ) -> tuple[int, list[str]]:
+        """Run the script over made-up replies, and list the days it asked for."""
+        module = load_script("scripts.update_news")
+        source = MagicMock(provider=provider)
+        source.get_news_days.return_value = days
+        source.writer.store.key_exists.side_effect = lambda key: (
+            key in {C.PathFinder().get_news_path(day, provider) for day in stored}
+        )
+        source.save_market_news.side_effect = replies
+        names = {"polygon": "Polygon", "alpaca": "AlpacaData"}
+        maker = MagicMock(return_value=source)
+        monkeypatch.setattr(module, names[provider], maker)
+        code = module.main(provider, since)
+        source.get_news_days.assert_called_once_with(since)
+        # The live Alpaca account is never used
+        assert maker.call_args == (call(paper=True) if provider == "alpaca" else call())
+        return code, [args.args[0] for args in source.save_market_news.call_args_list]
+
+    @pytest.mark.parametrize("provider", ["polygon", "alpaca"])
+    def test_daily_run_asks_for_stored_days_too(
+        self, monkeypatch: pytest.MonkeyPatch, provider: str
+    ) -> None:
+        """Test a late article or a missed run is made up for."""
+        days = self.DAYS[:7]
+        replies = ["file"] * 7
+        result = self.run(
+            monkeypatch, days, replies, stored=tuple(days), provider=provider
+        )
+        assert result == (0, days)
+
+    def test_backfill_goes_on_where_it_stopped(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Test days in the bucket are skipped, also when all of them are."""
+        days = self.DAYS[:5]
+        since = days[0]
+        code, asked = self.run(
+            monkeypatch, days, ["file", "file"], since, stored=tuple(days[:3])
+        )
+        assert (code, asked) == (0, days[3:])
+        assert "Stored 2 files for 2 of 5 days." in capsys.readouterr().out
+
+        assert self.run(monkeypatch, days, [], since, stored=tuple(days)) == (0, [])
+        # A day without news has no file, and is no failure
+        result = self.run(monkeypatch, days, [None], since, stored=tuple(days[:4]))
+        assert result == (0, days[4:])
+
+    @pytest.mark.parametrize(
+        ("failures", "exit_code"), [([4], 0), ([4, 9], 1), ([27, 28, 29], 1)]
+    )
+    def test_fails_when_days_are_missed(
+        self, monkeypatch: pytest.MonkeyPatch, failures: list[int], exit_code: int
+    ) -> None:
+        """Test a run may miss 5% of its days, and tries the days after a failure."""
+        replies = [ValueError("x") if day in failures else "file" for day in range(30)]
+        code, asked = self.run(monkeypatch, self.DAYS, replies)
+        assert (code, asked) == (exit_code, self.DAYS)
+
+    def test_stops_after_failures_in_a_row(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Test a refused key ends the run, and the public log quotes no error."""
+        error = Exception("Secret title", 403)
+        code, asked = self.run(monkeypatch, self.DAYS, ["file", error, error, error])
+        assert (code, asked) == (1, self.DAYS[:4])
+        log = capsys.readouterr().out
+        assert "polygon news failed for 2026-12-02: Exception 403" in log
+        assert "Secret" not in log
+
+    def test_no_article_on_any_day_is_a_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Test a source that answers every day with nothing does not pass."""
+        assert self.run(monkeypatch, self.DAYS[:7], [None] * 7)[0] == 1
+
+    def test_local_copy_is_removed(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Test no article stays on the runner, also after a failure."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(C, "CI", True)
+        days = self.DAYS[:2]
+        paths = [Path(C.PathFinder().get_news_path(day)) for day in days]
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("text")
+        self.run(monkeypatch, days, ["file", ValueError("x")])
+        assert not any(path.exists() for path in paths)

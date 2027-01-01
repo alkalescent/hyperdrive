@@ -44,6 +44,11 @@ dependencies = [
     "requests>=2.32.5",
 ]
 
+[project.optional-dependencies]
+# What NewsModel.py imports on first use. AutoGluon installs both today, and this
+# names them for the day it does not.
+news = ["torch>=2.6", "transformers>=4.56"]
+
 [dependency-groups]
 # Every entry has a version, since Renovate skips one without, also when a
 # security alert names it.

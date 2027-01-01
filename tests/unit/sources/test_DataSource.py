@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Self
 from unittest.mock import MagicMock, call, patch
 
+import boto3
 import pandas as pd
 import pytest
 import responses
@@ -19,6 +20,7 @@ from market_samples import (
     SAMPLE_SPLITS,
     polygon_bar,
 )
+from moto import mock_aws
 
 from hyperdrive import Constants as C
 from hyperdrive.FileOps import FileReader, FileWriter
@@ -1178,3 +1180,131 @@ def test_nasdaq_rejects_incomplete_or_invalid_list(
         TestLatestNdx.nasdaq_url,
         TestLatestNdx.wikipedia_url,
     ]
+
+
+class TestMarketNews:
+    """Tests for the stored news articles of a day."""
+
+    DAY = "2026-12-30"
+
+    @staticmethod
+    def get_article(**changes: Any) -> dict[str, Any]:
+        """Build a row of news."""
+        return {
+            C.SYMBOL: "ACME",
+            C.TIME: pd.Timestamp("2026-12-30 15:00"),
+            C.ARTICLE: "1",
+            C.TITLE: 'Acme, "the best",\nwins',
+            C.SENTIMENT: None,
+        } | changes
+
+    @pytest.fixture
+    def source(
+        self, mock_env_vars: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> Any:
+        """Create a provider whose replies a test sets, over a made-up bucket."""
+        from hyperdrive.DataSource import MarketData
+
+        class Source(MarketData):
+            """Provider with a list of replies."""
+
+            replies: list[list[dict[str, Any]]] = []
+
+            def get_market_news(self, date: str, **kwargs: Any) -> pd.DataFrame:
+                """Return the next reply."""
+                return pd.DataFrame(self.replies.pop(0))
+
+        monkeypatch.chdir(tmp_path)
+        with mock_aws():
+            source = Source()
+            s3 = boto3.resource("s3", region_name="us-east-1")
+            s3.create_bucket(Bucket=source.writer.store.bucket_name)
+            source.replies = []
+            yield source
+
+    def get_stored(self, source: Any) -> pd.DataFrame:
+        """Read a day from the bucket, as research code does."""
+        from hyperdrive.DataSource import MarketData
+
+        path = Path(source.finder.get_news_path(self.DAY))
+        assert path.parts == ("data", "news", "polygon", f"{self.DAY}.csv")
+        path.unlink(missing_ok=True)
+        return MarketData().get_market_news(self.DAY)
+
+    def test_a_second_run_changes_nothing(self, source: Any) -> None:
+        """Test articles are stored once, with their text, time, and ID as given."""
+        rows = [
+            self.get_article(),
+            self.get_article(**{C.SYMBOL: None, C.ARTICLE: "2"}),
+        ]
+        source.replies = [rows, rows]
+        path = source.save_market_news(self.DAY)
+        first = source.writer.store.read_object(path)
+
+        assert source.save_market_news(self.DAY) == path
+
+        assert source.writer.store.read_object(path) == first
+        stored = self.get_stored(source)
+        assert stored[C.TITLE].tolist() == [rows[0][C.TITLE]] * 2
+        assert stored[C.TIME].tolist() == [rows[0][C.TIME]] * 2
+        assert stored[C.ARTICLE].tolist() == ["1", "2"]
+        assert stored[C.SYMBOL].isna().tolist() == [False, True]
+
+    def test_first_text_stays_and_gaps_are_filled(self, source: Any) -> None:
+        """Test a late sentiment is added, and a changed title is not."""
+        late = self.get_article(
+            **{C.ARTICLE: "0", C.TIME: pd.Timestamp("2026-12-30 09:00")}
+        )
+        again = {C.TITLE: "Acme loses", C.SENTIMENT: "positive"}
+        source.replies = [
+            [self.get_article(), self.get_article(**{C.ARTICLE: "9"})],
+            [self.get_article(**again), late],
+        ]
+        for _ in range(2):
+            source.save_market_news(self.DAY)
+
+        stored = self.get_stored(source)
+
+        # Article 9 is missing from the second reply, and is kept
+        assert stored[C.ARTICLE].tolist() == ["0", "1", "9"]
+        assert stored[C.TITLE].tolist() == [self.get_article()[C.TITLE]] * 3
+        assert stored[C.SENTIMENT].fillna("").tolist() == ["", "positive", ""]
+
+    def test_a_later_version_is_a_row_of_its_own(self, source: Any) -> None:
+        """Test both texts are kept with the time from which each was known."""
+        times = pd.to_datetime(["2026-12-30 15:00:01", "2026-12-30 18:00:00"])
+        source.replies = [
+            [self.get_article(**{C.UPDATED: times[0]})],
+            [self.get_article(**{C.UPDATED: times[1], C.TITLE: "New title"})],
+        ]
+        for _ in range(2):
+            source.save_market_news(self.DAY)
+
+        stored = self.get_stored(source)
+
+        assert stored[C.TITLE].tolist() == [self.get_article()[C.TITLE], "New title"]
+        assert stored[C.UPDATED].tolist() == times.tolist()
+        assert stored[C.TIME].nunique() == 1
+
+    def test_a_day_without_articles_has_no_file(self, source: Any) -> None:
+        """Test nothing is stored for an empty reply, so the day is asked again."""
+        empty = pd.DataFrame([self.get_article()]).iloc[:0]
+        source.get_market_news = MagicMock(return_value=empty)
+        assert source.save_market_news(self.DAY) is None
+        assert self.get_stored(source).empty
+
+    @pytest.mark.parametrize(
+        ("since", "expected"),
+        [
+            ("", [f"2026-12-{day}" for day in range(25, 32)]),
+            ("2026-12-30", ["2026-12-30", "2026-12-31"]),
+            ("2027-01-01", []),
+        ],
+    )
+    def test_days_end_yesterday(
+        self, source: Any, since: str, expected: list[str]
+    ) -> None:
+        """Test only finished days in UTC are listed, a week of them by default."""
+        with patch("hyperdrive.DataSource.datetime") as clock:
+            clock.now.return_value = datetime(2027, 1, 1, 0, 45, tzinfo=UTC)
+            assert source.get_news_days(since) == expected

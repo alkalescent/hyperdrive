@@ -65,7 +65,10 @@ class Analyst:
 
         Args:
             articles: Articles with [SYMBOL, TIME, ARTICLE, SENTIMENT] columns, as
-                from Polygon.get_news. TIME is in UTC.
+                from Polygon.get_news. TIME is in UTC. A SCORE column, as from
+                NewsModel.score_articles, takes the place of SENTIMENT. With an
+                UPDATED column, as from AlpacaData.get_news, an article counts from
+                the time of its text, and only its first version counts.
             days: Trading days, such as the TIME column of daily prices (default:
                 every calendar day). News of a weekend then counts for Monday.
             close: Time of day in New York. An earlier one, such as "13:00", leaves
@@ -76,8 +79,14 @@ class Analyst:
             (all negative) to 1 (all positive), over the COUNT articles that have a
             sentiment. A day without one has no row.
         """
-        df = articles.drop_duplicates([C.SYMBOL, C.ARTICLE])
-        df = df.assign(**{C.SCORE: df[C.SENTIMENT].map(TONES)}).dropna(subset=[C.SCORE])
+        known = articles[C.TIME]
+        if C.UPDATED in articles:
+            known = articles[[C.TIME, C.UPDATED]].max(axis=1)
+        df = articles.assign(**{C.TIME: known}).sort_values(C.TIME, kind="stable")
+        df = df.drop_duplicates([C.SYMBOL, C.ARTICLE])
+        if C.SCORE not in df:
+            df = df.assign(**{C.SCORE: df[C.SENTIMENT].map(TONES)})
+        df = df.dropna(subset=[C.SCORE])
         published = pd.to_datetime(df[C.TIME], utc=True).dt.tz_convert(C.TZ)
         late = published.dt.time >= time.fromisoformat(close)
         day = published.dt.tz_localize(None).dt.normalize()
@@ -91,6 +100,37 @@ class Analyst:
         scores = df.assign(**{C.TIME: day}).groupby([C.SYMBOL, C.TIME])[C.SCORE]
         columns = {"mean": C.SCORE, "count": C.COUNT}
         return scores.agg(["mean", "count"]).rename(columns=columns).reset_index()
+
+    def get_score_table(
+        self,
+        articles: pd.DataFrame,
+        revision: str,
+        days: Iterable[Any] | None = None,
+        close: str = "16:00",
+    ) -> pd.DataFrame:
+        """Get daily scores that stand without the articles behind them.
+
+        Store this table in a file of its own, apart from the articles: it holds no
+        title, text, link, or article number.
+
+        Args:
+            articles: Articles as for get_daily_scores.
+            revision: What gave the scores, such as NewsModel.revision. Scores of
+                two revisions do not compare.
+            days: Trading days (default: every calendar day).
+            close: Time of day in New York.
+
+        Returns:
+            DataFrame with [TIME, SYMBOL, SCORE, COUNT, REVISION] columns only.
+
+        Raises:
+            ValueError: If the revision is empty.
+        """
+        if not revision:
+            raise ValueError("The scores need the revision of their model.")
+        scores = self.get_daily_scores(articles, days, close)
+        columns = pd.Index([C.TIME, C.SYMBOL, C.SCORE, C.COUNT, C.REVISION])
+        return scores.assign(**{C.REVISION: revision})[columns]
 
     def get_similarity(self, old: str, new: str) -> tuple[float, float]:
         """Compare the words of two texts, without numbers, case, or order.

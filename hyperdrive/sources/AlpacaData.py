@@ -149,6 +149,125 @@ class AlpacaData(MarketData):
             func=_get_ohlc, symbol=symbol, timeframe=timeframe, **kwargs
         )
 
+    def get_news(
+        self,
+        symbol: str = "",
+        timeframe: str = "max",
+        content: bool = False,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
+        """Fetch news articles about a stock or coin. Alpaca has them from 2015 on.
+
+        Alpaca shows only the latest version of an article, so a test on history may
+        use its text from UPDATED on. Analyst.get_daily_scores does so.
+
+        Args:
+            symbol: The stock symbol, or a coin such as "BTC/USD".
+            timeframe: Time range for data (default: "max").
+            content: Add the whole article, as HTML (default: False).
+            **kwargs: Additional arguments.
+
+        Returns:
+            DataFrame from old to new with [SYMBOL, TIME, UPDATED, ARTICLE, PUBLISHER,
+            TITLE, SUMMARY, LINK] columns, and CONTENT if asked for. TIME is the first
+            publication and UPDATED that of this version, both in UTC.
+        """
+
+        def _get_news(symbol: str, timeframe: str) -> pd.DataFrame:
+            start = str(self.traveller.convert_dates(timeframe)[0])
+            # The news names a coin without the slash
+            name = symbol.replace("/", "")
+            df = self._list_news(
+                content, symbols=name, start=max(start, C.ALPACA_NEWS_START)
+            )
+            df = df[df[C.SYMBOL] == name].reset_index(drop=True)
+            return df.assign(**{C.SYMBOL: symbol})
+
+        return self.try_again(
+            func=_get_news, symbol=symbol, timeframe=timeframe, **kwargs
+        )
+
+    def get_market_news(
+        self, date: str, content: bool = False, **kwargs: Any
+    ) -> pd.DataFrame:
+        """Fetch a day's news articles about every stock and coin.
+
+        Args:
+            date: Day in UTC (YYYY-MM-DD).
+            content: Add the whole article, as HTML (default: False).
+            **kwargs: Additional arguments.
+
+        Returns:
+            DataFrame as from get_news. An article has one row for each symbol that
+            it names, and one row with an empty symbol if it names none. An article
+            that Alpaca lists under the day of its last change has an earlier TIME.
+        """
+
+        def _get_market_news(date: str) -> pd.DataFrame:
+            # Alpaca counts both ends as part of the range
+            return self._list_news(
+                content, start=f"{date}T00:00:00Z", end=f"{date}T23:59:59Z"
+            )
+
+        return self.try_again(func=_get_market_news, date=date, **kwargs)
+
+    def _list_news(self, content: bool, **filters: str) -> pd.DataFrame:
+        """Fetch every page of the matching articles, within the free limit."""
+        params: dict[str, Any] = {
+            "sort": "asc",
+            "limit": C.ALPACA_NEWS_LIMIT,
+            "include_content": str(content).lower(),
+        } | filters
+        headers = {
+            "APCA-API-KEY-ID": self.token,
+            "APCA-API-SECRET-KEY": self.secret,
+        }
+        rows: list[dict[str, Any]] = []
+        tokens: set[str] = set()
+        while True:
+            self.obey_free_limit(C.ALPACA_FREE_DELAY)
+            try:
+                response = requests.get(
+                    f"{self.base}/v1beta1/news",
+                    params,
+                    headers=headers,
+                    timeout=C.API_TIMEOUT,
+                )
+            finally:
+                self.log_api_call_time()
+            if not response.ok:
+                raise Exception(
+                    "Invalid response from Alpaca for news", response.status_code
+                )
+            data = response.json()
+            for news in data["news"]:
+                row = {
+                    C.TIME: news["created_at"],
+                    C.UPDATED: news["updated_at"],
+                    C.ARTICLE: str(news["id"]),
+                    C.PUBLISHER: news["source"],
+                    C.TITLE: news["headline"],
+                    C.SUMMARY: news["summary"],
+                    C.LINK: news.get("url"),
+                    C.CONTENT: news.get("content"),
+                }
+                symbols = dict.fromkeys(news["symbols"] or [None])
+                rows += [{C.SYMBOL: symbol} | row for symbol in symbols]
+            token = data.get("next_page_token")
+            if not token:
+                break
+            if token in tokens:
+                raise ValueError("Alpaca repeated a page token for news.")
+            tokens.add(token)
+            params["page_token"] = token
+        columns = [C.SYMBOL, C.TIME, C.UPDATED, C.ARTICLE, C.PUBLISHER, C.TITLE]
+        columns += [C.SUMMARY, C.LINK, *([C.CONTENT] if content else [])]
+        df = pd.DataFrame(rows, columns=pd.Index(columns))
+        for column in (C.TIME, C.UPDATED):
+            times = pd.to_datetime(df[column], utc=True, format="ISO8601")
+            df[column] = times.dt.tz_localize(None)
+        return df.sort_values(C.TIME, kind="stable", ignore_index=True)
+
     def save_ohlc(self, **kwargs: Any) -> str | None:
         """Save OHLC data, converting Alpaca crypto symbols to Polygon format.
 

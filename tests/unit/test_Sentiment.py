@@ -1,5 +1,7 @@
 """Tests for the Sentiment module."""
 
+from collections.abc import Sequence
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -69,7 +71,7 @@ class TestAbnormalAttention:
 
 
 def get_articles(
-    rows: list[tuple[str, str | None]], symbol: str = "AAPL"
+    rows: Sequence[tuple[str, str | None]], symbol: str = "AAPL"
 ) -> pd.DataFrame:
     """Build articles from their time in UTC and their sentiment."""
     times, tones = zip(*rows, strict=True)
@@ -161,6 +163,25 @@ class TestDailyScores:
             ("MSFT", "2026-12-30", -1.0, 1),
         ]
 
+    def test_a_text_counts_from_the_time_it_existed(self) -> None:
+        """Test a changed article counts on the day of the text that is known."""
+        rows = [
+            # The provider shows only the text of Wednesday for an article of Monday
+            ("ACME", "2026-03-02 15:00", "2026-03-04 15:00", "a", "positive"),
+            # Both versions are stored, so the later one counts for nothing
+            ("BOLT", "2026-03-02 15:00", "2026-03-04 15:00", "b", "negative"),
+            ("BOLT", "2026-03-02 15:00", "2026-03-02 15:01", "b", "neutral"),
+        ]
+        columns = [C.SYMBOL, C.TIME, C.UPDATED, C.ARTICLE, C.SENTIMENT]
+        articles = pd.DataFrame(rows, columns=pd.Index(columns))
+        for column in (C.TIME, C.UPDATED):
+            articles[column] = pd.to_datetime(articles[column])
+
+        assert get_rows(analyst.get_daily_scores(articles)) == [
+            ("ACME", "2026-03-04", 1, 1),
+            ("BOLT", "2026-03-02", 0, 1),
+        ]
+
     def test_no_articles(self) -> None:
         """Test an empty frame gives no scores."""
         articles = get_articles([("2024-01-02 15:00", None)])
@@ -169,6 +190,47 @@ class TestDailyScores:
             scores = analyst.get_daily_scores(articles, days)
             assert scores.empty
             assert list(scores.columns) == columns
+
+
+class TestScoreTable:
+    """Tests for the scores that are kept without their articles."""
+
+    def test_holds_scores_and_no_part_of_an_article(self) -> None:
+        """Test the columns, and that no text of the articles is in the table."""
+        articles = get_articles(
+            [("2026-03-02 15:00", "positive"), ("2026-03-02 16:00", None)]
+        )
+        articles[C.SCORE] = [0.5, -0.1]
+        secret = {C.TITLE: "Secret title", C.LINK: "https://example.com/secret"}
+        articles = articles.assign(**secret, **{C.TEXT: "Secret", C.REASON: "Secret"})
+
+        table = analyst.get_score_table(articles, revision="abc123")
+
+        assert list(table) == [C.TIME, C.SYMBOL, C.SCORE, C.COUNT, C.REVISION]
+        day = pd.Timestamp("2026-03-02")
+        # The model's scores count, and the provider's words do not
+        assert table.to_numpy().tolist() == [
+            [day, "AAPL", pytest.approx(0.2), 2, "abc123"]
+        ]
+        stored = table.to_csv().lower()
+        assert "secret" not in stored
+        assert not any(article.lower() in stored for article in articles[C.ARTICLE])
+
+    def test_days_and_close_apply(self) -> None:
+        """Test the table counts an article as the daily scores do."""
+        # Saturday, and Monday at 13:30 in New York
+        rows = [("2026-03-07 15:00", "positive"), ("2026-03-09 17:30", "negative")]
+        days = ["2026-03-06", "2026-03-09", "2026-03-10"]
+        table = analyst.get_score_table(get_articles(rows), "v1", days, close="13:00")
+        assert get_rows(table) == [
+            ("AAPL", "2026-03-09", 1, 1),
+            ("AAPL", "2026-03-10", -1, 1),
+        ]
+
+    def test_scores_need_a_revision(self) -> None:
+        """Test scores of an unknown model are refused."""
+        with pytest.raises(ValueError, match="revision"):
+            analyst.get_score_table(get_articles([("2026-03-02 15:00", None)]), "")
 
 
 class TestSimilarity:
