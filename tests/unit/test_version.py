@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "version.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "version.py"
 
 # A package's image or archive can hold the tests without the scripts
 pytestmark = pytest.mark.skipif(not SCRIPT.exists(), reason="no scripts folder")

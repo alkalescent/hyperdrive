@@ -5,7 +5,7 @@ Usage: python3 scripts/version.py >> "$GITHUB_OUTPUT"
 The commits since the newest release tag name the part to raise, anywhere in
 their messages: #major, #minor or #patch. The largest one counts, and without
 any it is the minor part. #none keeps the version. A commit that has the newest
-tag already keeps it too, so that a failed release can run again.
+tag already keeps it too, so a second run of its release makes no new tag.
 """
 
 import re

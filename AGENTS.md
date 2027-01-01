@@ -117,9 +117,10 @@ everywhere else. `tests/unit/test_Imports.py` fails when another module loads on
 
 `make ci` installs every extra, 4.8 GB on Linux. A job whose script needs fewer names them:
 `make ci EXTRAS="trade backtest"`, or `make ci EXTRAS=` for none. `tests/unit/test_Workflow.py`
-compares the names with the script's imports. A workflow step that trains or loads the model names
-`--all-extras` again in its `uv run`, since Ray installs its workers' environments with the options
-of that command.
+compares the names with the imports of the script and of the hyperdrive modules it reaches. An
+import inside a function counts when one of those files uses the function's name. A workflow step
+that trains or loads the model names `--all-extras` again in its `uv run`, since Ray installs its
+workers' environments with the options of that command.
 
 ### Thin Scripts
 

@@ -49,7 +49,8 @@ jobs:
       run: python3 scripts/version.py >> "$GITHUB_OUTPUT"
     
     # A second run of a release finds its tag, and has none to push. The call
-    # fails if the tag exists, so no tag ever moves.
+    # fails if the tag exists, so no tag ever moves. If the first run reached
+    # PyPI, a second full run stops at the upload, since the version is there.
     - name: Push the tag
       if: ${{ steps.version.outputs.new_tag != steps.version.outputs.old_tag }}
       env:
@@ -156,7 +157,9 @@ jobs:
           ```bash
           uv pip install hyperdrive==${{ needs.version.outputs.pypi_version }}
           ```
+      # A second run may find the release that the first one made.
       run: >-
+        gh release view "$TAG" --json url --jq .url ||
         gh release create "$TAG" --verify-tag --title "$TAG"
         --notes "$NOTES" --generate-notes
 

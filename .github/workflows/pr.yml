@@ -313,7 +313,7 @@ jobs:
       with:
         persist-credentials: false
     - uses: ./.github/actions/setup
-    - run: make ci
+    - run: make ci EXTRAS="trade backtest"
     - name: Import update_api
       # main() runs only under __main__, so the import builds no clients.
       run: >-

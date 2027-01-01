@@ -1,5 +1,6 @@
 """Tests for the Workflow module."""
 
+import ast
 import os
 import re
 import runpy
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tomllib
 from datetime import UTC, datetime, timedelta
+from importlib.metadata import packages_distributions
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -15,7 +17,6 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 import yaml
-from smoke import EXTRA_MODULES
 
 from hyperdrive.TimeMachine import TimeTraveller
 from hyperdrive.Workflow import Flow
@@ -236,6 +237,60 @@ def test_a_model_job_names_every_extra() -> None:
     assert all("--all-extras" in options for options in runs)
 
 
+def get_imports(path: Path, node: ast.AST) -> list[str]:
+    """Name what a node of a file imports: modules, and what it takes from one."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if not isinstance(node, ast.ImportFrom):
+        return []
+    package = path.parts[: -node.level] if node.level else ()
+    module = ".".join([*package, *filter(None, [node.module])])
+    return [module, *(f"{module}.{alias.name}" for alias in node.names)]
+
+
+def get_libraries(script: str) -> set[str]:
+    """List what a script imports, also through the modules of this repository.
+
+    An import inside a function counts if one of these files uses its name.
+    """
+    paths, seen = [Path(script)], set()
+    used: set[str | None] = {None, "__init__"}
+    libraries = set()
+    while paths:
+        path = paths.pop()
+        if path in seen or not path.exists():
+            continue
+        seen.add(path)
+        function = {}
+        # An inner function comes after the one around it.
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.FunctionDef):
+                function |= dict.fromkeys(ast.walk(node), node.name)
+            used.add(getattr(node, "attr", getattr(node, "id", None)))
+            for name in get_imports(path, node):
+                libraries.add((name.split(".")[0], function.get(node)))
+                paths.append(Path(*name.split(".")).with_suffix(".py"))
+    return {library for library, name in libraries if name in used}
+
+
+def get_extras_by_library() -> dict[str, set[str]]:
+    """Map each installed library to the extras that hold its package."""
+
+    def normalize(package: str) -> str:
+        return re.sub(r"[-_.]+", "-", re.split(r"[^\w.-]", package)[0]).lower()
+
+    project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    extras = {
+        extra: set(map(normalize, packages))
+        for extra, packages in project["project"]["optional-dependencies"].items()
+        if extra != "all"
+    }
+    return {
+        library: {name for name in extras if extras[name] & set(map(normalize, names))}
+        for library, names in packages_distributions().items()
+    }
+
+
 LIGHT = [
     (f"{workflow}/{name}", job["steps"], match[1].strip('"').split())
     for workflow, content in WORKFLOWS.items()
@@ -252,14 +307,18 @@ def test_a_light_job_installs_the_extras_of_its_script(
     steps: list[dict[str, Any]], extras: list[str]
 ) -> None:
     """Without one, the job would stop at its import on the next scheduled run."""
-    runs = " ".join(step.get("run", "") for step in steps if "uv run" in str(step))
-    (script,) = re.findall(r"python (\S+)", runs)
-    text = Path(script).read_text(encoding="utf-8")
-    modules = re.findall(r"^ *from hyperdrive\.(\w+) import", text, re.MULTILINE)
-    assert modules
-    assert set(extras) == {
-        EXTRA_MODULES[name] for name in modules if name in EXTRA_MODULES
+    runs = " ".join(step.get("run", "") for step in steps)
+    scripts = re.findall(r"scripts/\w+\.py", runs)
+    assert scripts
+    libraries = set().union(*map(get_libraries, scripts))
+    needs = {
+        library: names
+        for library, names in get_extras_by_library().items()
+        if library in libraries and names
     }
+    missing = {library for library in needs if not needs[library] & set(extras)}
+    assert missing == set()
+    assert set(extras) <= set().union(*needs.values())
 
 
 @pytest.mark.skipif(not shutil.which("make"), reason="make is not installed")
