@@ -49,11 +49,9 @@ TEST = get_env_bool("TEST")
 # data
 DATA_DIR = "data"
 API_DIR = "api"
-DEV_DIR = "dev"
 DIV_DIR = "dividends"
 SPLT_DIR = "splits"
 OHLC_DIR = "ohlc"
-SENT_DIR = "sentiment"
 INTRA_DIR = "intraday"
 IDX_DIR = "indices"
 # providers
@@ -98,8 +96,6 @@ TIME_FMT = "%H:%M"
 PRECISE_TIME_FMT = "%H:%M:%S"
 
 # Sentiment
-POS = "Pos"
-NEG = "Neg"
 DELTA = "Delta"
 
 # Unemployment
@@ -160,17 +156,6 @@ ALPC_TO_POLY_CRYPTO = {
     "LTC/USD": "X%3ALTCUSD",
 }
 
-SENTIMENT_SYMBOLS_IGNORE = {
-    "SPYD",
-    "VWDRY",
-    "BPMP",
-    "FOX",
-    "YYY",
-    "SDIV",
-    "DIV",
-    "SHECY",
-    "PALL",
-}
 
 DEFAULT_RETRIES = 2
 DEFAULT_DELAY = 2

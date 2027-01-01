@@ -1419,7 +1419,6 @@ dependencies = [
     { name = "boto3" },
     { name = "cryptography" },
     { name = "gspread" },
-    { name = "icosphere" },
     { name = "imbalanced-learn" },
     { name = "lxml" },
     { name = "massive" },
@@ -1466,7 +1465,6 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.38.13" },
     { name = "cryptography", specifier = ">=44.0.3" },
     { name = "gspread", specifier = ">=6.2.1" },
-    { name = "icosphere", specifier = ">=0.1.3" },
     { name = "imbalanced-learn", specifier = ">=0.13.0" },
     { name = "lxml", specifier = ">=5.4.0" },
     { name = "massive", specifier = ">=2.1.0" },
@@ -1521,18 +1519,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/58/75/0c4712e3f3a21c910778b8f9f4622601a823cefcae24181467674a0352f9/hyperopt-0.2.7.tar.gz", hash = "sha256:1bf89ae58050bbd32c7307199046117feee245c2fd9ab6255c7308522b7ca149", size = 1308240, upload-time = "2021-11-17T10:05:51.386Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b6/cd/5b3334d39276067f54618ce0d0b48ed69d91352fbf137468c7095170d0e5/hyperopt-0.2.7-py2.py3-none-any.whl", hash = "sha256:f3046d91fe4167dbf104365016596856b2524a609d22f047a066fc1ac796427c", size = 1583421, upload-time = "2021-11-17T10:05:44.265Z" },
-]
-
-[[package]]
-name = "icosphere"
-version = "0.2.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "numpy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/95/71/f04c567027913b7423d8c59db7ee83fa3f091a9901b4f6fc00f0bee023e5/icosphere-0.2.0.tar.gz", hash = "sha256:36fc68f4343435873486fcc78e8e6ee9735b8141a9ef9d1afe5c0a66e6056648", size = 14828, upload-time = "2026-04-11T11:33:05.334Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/8c/fe/62ec5e3a6deb2a736f80908cbd97ca9e8eefec69b707445e21572f720bb8/icosphere-0.2.0-py2.py3-none-any.whl", hash = "sha256:51daed55e216773110395e35a70a714ad27bcb44189813c8e66ad9c034ffc465", size = 15506, upload-time = "2026-04-11T11:33:03.761Z" },
 ]
 
 [[package]]

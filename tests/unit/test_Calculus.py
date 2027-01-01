@@ -69,83 +69,6 @@ class TestCalculator:
         """Test Fibonacci sequence generation."""
         assert calc.fib(9) == [0, 1, 1, 2, 3, 5, 8, 13, 21]
 
-    def test_find_plane(self) -> None:
-        """Test finding plane equation from 3 points."""
-        # x = 0
-        pt1 = (0, 0, 0)
-        pt2 = (0, 0, 1)
-        pt3 = (0, 1, 0)
-        plane = calc.find_plane(pt1, pt2, pt3)
-        assert (abs(np.array(plane)) == (1, 0, 0, 0)).all()
-
-        # y = z
-        # -y - z = 0
-        # y + z = 0
-        pt2 = (0, 1, -1)
-        pt3 = (1, 1, -1)
-        plane = calc.find_plane(pt1, pt2, pt3)
-        assert (abs(np.array(plane)) == (0, 1, 1, 0)).all()
-
-        # y + z = 1
-        # y + z - 1 = 0
-        pt1 = (1, 0.5, 0.5)
-        pt2 = (0, 1, 0)
-        pt3 = (0, 0, 1)
-        plane = calc.find_plane(pt1, pt2, pt3)
-        assert plane == (0, 1, 1, -1)
-
-    def test_eval_plane(self) -> None:
-        """Test evaluating plane equation at a point."""
-        pt = (1, 2, 3)
-        coeffs = (4, 5, 6, 7)
-        result = calc.eval_plane(pt, coeffs)
-        assert result == 39
-
-    def test_find_shortest_dist(self) -> None:
-        """Test finding shortest distance between points."""
-        pts = [(0, 0, 0), (0, 0, 1), (1, 1, 1)]
-        min_dist = calc.find_shortest_dist(pts)
-        assert min_dist == 1
-
-    def test_same_plane_side(self) -> None:
-        """Test checking if two points are on same side of plane."""
-        pt1 = (0, 2, 0)
-        pt2 = (0, 0, 2)
-        # y + z = 1
-        # y + z - 1 = 0
-        plane = (0, 1, 1, -1)
-        assert calc.same_plane_side(pt1, pt2, plane)
-        pt1 = (0, 0, 0)
-        assert not calc.same_plane_side(pt1, pt2, plane)
-        pt2 = (1, 0, 0)
-        assert calc.same_plane_side(pt1, pt2, plane)
-
-    def test_check_pt_in_shape(self) -> None:
-        """Test checking if point is inside a 3D shape."""
-        # refinement=1 ensures triangular faces
-        # check_pt_in_shape fx only works with triangular faces
-        vertices, _ = calc.generate_icosphere(2, (0.1, 0.1, 0.1), 1)
-        assert calc.check_pt_in_shape((1, 1, 1), vertices)
-        assert not calc.check_pt_in_shape((3, 3, 3), vertices)
-
-        vertices = calc.generate_octahedron(1, (0.1, 0.1, 0.1))
-        assert calc.check_pt_in_shape((0, 0, 0), vertices)
-        assert not calc.check_pt_in_shape((3, 3, 3), vertices)
-
-    def test_get_3D_circle(self) -> None:
-        """Test generating 3D circle points."""
-        center = np.array([0, 0, 0])
-        p1 = np.array([1.25, 1.25, 1.25])
-        p2 = np.array([1.25, 1.25, -1.25])
-        circle = calc.get_3D_circle(center, p1, p2)
-        centroids = np.array([calc.find_centroid(pt) for pt in circle.T])
-        centroid = [calc.avg(component) for component in centroids.T]
-        assert np.isclose(centroid, center, atol=0.01).all()
-        num_pts = len(circle[0])
-        assert num_pts == 360
-        assert np.isclose(circle.T[0], p1).all()
-        assert np.isclose(circle.T[int(num_pts / 2)], -p1, atol=0.02).all()
-
     def test_derive_with_series_x(self) -> None:
         """Test derive with pd.Series for x (line 41)."""
         y = np.array([0, 1, 4, 9, 16])  # x^2
@@ -167,6 +90,12 @@ class TestCalculator:
         assert calc.fib(1) == [0]  # n <= 1
         assert calc.fib(2) == [0, 1]  # n == 2
 
+    def test_find_centroid_mean(self) -> None:
+        """The default centroid is the mean of every coordinate."""
+        points = np.array([[0, 0, 0], [2, 4, 6], [1, 2, 3], [5, 2, 3]])
+        assert calc.find_centroid(points) == [2, 2, 3]
+        assert calc.find_centroid(points, method="extrema") == [2.5, 2, 3]
+
     def test_find_centroid_minmax(self) -> None:
         """Test find_centroid with method != mean (line 18)."""
         points = np.array([[0, 0, 0], [2, 4, 6], [1, 2, 3]])
@@ -181,14 +110,3 @@ class TestCalculator:
         minus, plus = calc.get_difference(old, new)
         assert minus == {"a"}
         assert plus == {"d"}
-
-    def test_generate_icosphere(self) -> None:
-        """Test generate_icosphere."""
-        vertices, faces = calc.generate_icosphere(1.0, np.array([0, 0, 0]), 1)
-        assert len(vertices) > 0
-        assert len(faces) > 0
-
-    def test_generate_octahedron(self) -> None:
-        """Test generate_octahedron."""
-        vertices = calc.generate_octahedron(2.0, np.array([1, 1, 1]))
-        assert len(vertices) == 6

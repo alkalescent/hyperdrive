@@ -44,20 +44,6 @@ class TimeTraveller:
 
         return abs(d2_dt - d1_dt)
 
-    def convert_timeframe(self, d1: FlexibleDate, d2: FlexibleDate) -> str:
-        """Convert two datetime objects to a string representation of the timeframe.
-
-        Args:
-            d1: The first date, can be a datetime object or a string.
-            d2: The second date, can be a datetime object or a string.
-
-        Returns:
-            A string representation of the timeframe in days.
-        """
-        delta = self.get_delta(d1, d2)
-        days = delta.days
-        return f"{days}d"
-
     def convert_delta(self, timeframe: str) -> timedelta:
         """
         Convert a timeframe string to a timedelta object.
@@ -175,23 +161,6 @@ class TimeTraveller:
         return datetime.strptime(
             time_str, TIME_FMT if len(time_str.split(":")) == 2 else PRECISE_TIME_FMT
         ).time()
-
-    def combine_date_time(self, date: str, time_str: str) -> datetime:
-        """
-        Combines date and time into a datetime object.
-
-        Args:
-            date (str):
-                A string representing the date, e.g., '2025-01-01'.
-            time_str (str):
-                A string representing the time, e.g., '14:30', '14:30:00'.
-
-        Returns:
-            datetime: A datetime object combining the specified date and time.
-        """
-        date_dt = datetime.strptime(date, DATE_FMT)
-        time_obj = self.get_time(time_str)
-        return datetime.combine(date_dt, time_obj)
 
     def get_diff(self, t1: datetime, t2: datetime) -> float:
         """
