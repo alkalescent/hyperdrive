@@ -126,6 +126,8 @@ RISKS = "Risks"  # Risk Factors
 MDA = "MDA"  # Management's Discussion and Analysis
 REPORT_FORMS = ("10-K", "10-Q")
 MIN_PART_WORDS = 20
+COSINE = "Cosine"
+JACCARD = "Jaccard"
 
 # Unemployment
 UN_RATE = "UnRate"

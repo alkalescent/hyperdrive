@@ -3,6 +3,9 @@
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.feature_extraction.text import CountVectorizer
+from sklearn.metrics import jaccard_score
+from sklearn.metrics.pairwise import cosine_similarity
 
 from hyperdrive import Constants as C
 from hyperdrive.Sentiment import Analyst
@@ -166,3 +169,90 @@ class TestDailyScores:
             scores = analyst.get_daily_scores(articles, days)
             assert scores.empty
             assert list(scores.columns) == columns
+
+
+class TestSimilarity:
+    """Tests for the words that two texts share."""
+
+    def test_known_answers(self) -> None:
+        """Test two texts counted by hand, without case, numbers, or signs."""
+        cosine, jaccard = analyst.get_similarity("Risk, risk 2025 rises", "RISK falls!")
+        # (2, 1, 0) against (1, 0, 1), and one shared word of three
+        assert cosine == pytest.approx(2 / np.sqrt(5 * 2))
+        assert jaccard == pytest.approx(1 / 3)
+        assert analyst.get_similarity("a b", "b a") == pytest.approx((1, 1))
+        assert analyst.get_similarity("a b", "c d") == (0, 0)
+        assert np.isnan(analyst.get_similarity("", "a")).all()
+
+    def test_against_scikit_learn(self) -> None:
+        """Test a second implementation gives the same values for random texts."""
+        rng = np.random.default_rng(0)
+        words = ["".join(rng.choice(list("abc"), 3)) for _ in range(40)]
+        for _ in range(20):
+            texts = [" ".join(rng.choice(words, rng.integers(5, 90))) for _ in range(2)]
+            counts = CountVectorizer().fit_transform(texts).toarray()
+            expected = [
+                cosine_similarity(counts)[0, 1],
+                jaccard_score(*(counts > 0), zero_division=0),
+            ]
+            np.testing.assert_allclose(analyst.get_similarity(*texts), expected)
+
+    def test_compare_filings(self) -> None:
+        """Test a filing meets its own company's last one of the same form only."""
+        filings = pd.DataFrame(
+            [
+                ("2026-02-01", 1, "10-K", "2025-12-31", "a b"),
+                ("2025-02-01", 1, "10-K", "2024-12-31", "a b c d"),
+                ("2025-05-01", 1, "10-Q", "2025-03-31", "a b"),
+                ("2025-06-01", 2, "10-K", "2025-03-31", "a b"),
+                # two late reports on one day, the older period first
+                ("2026-09-01", 1, "10-Q", "2026-06-30", "x"),
+                ("2026-09-01", 1, "10-Q", "2026-03-31", "a b"),
+                ("2026-11-01", 1, "10-Q", "2026-09-30", None),
+                ("2027-02-01", 1, "10-Q", "2026-12-31", "x"),
+            ],
+            columns=pd.Index([C.TIME, C.CIK, C.FORM, C.PERIOD, C.RISKS]),
+        )
+        df = analyst.compare_filings(filings, C.RISKS)
+
+        assert df[C.TIME].is_monotonic_increasing
+        expected = [np.nan, np.nan, np.nan, 0.5, 1, 0, np.nan, np.nan]
+        np.testing.assert_array_equal(df[C.JACCARD], expected)
+        assert df[C.COSINE].iloc[3] == pytest.approx(2 / np.sqrt(4 * 2))
+        assert C.JACCARD not in filings
+
+    def test_later_filings_change_no_earlier_result(self) -> None:
+        """Test a filing's values are the same before and after the next one."""
+        days = pd.date_range("2020-02-01", periods=6, freq="365D")
+        texts = ["a b", "a b c", "b c", "c d", "a d", "a b c d"]
+        filings = pd.DataFrame({C.TIME: days, C.PERIOD: days, C.TEXT: texts})
+        filings = filings.assign(**{C.CIK: 1, C.FORM: "10-K"})
+        df = analyst.compare_filings(filings)
+        for known in range(7):
+            then = analyst.compare_filings(filings[:known])
+            pd.testing.assert_frame_equal(then, df[:known], check_dtype=False)
+
+
+class TestTextScore:
+    """Tests for scoring a text with the caller's own model."""
+
+    def test_a_long_text_is_scored_in_passages(self) -> None:
+        """Test every word is read once, and a short passage counts for less."""
+        passages: list[str] = []
+
+        def scorer(texts: list[str]) -> list[float]:
+            passages.extend(texts)
+            return [1 if "good" in text else -1 for text in texts]
+
+        text = "good one\ntwo three  four five six"
+        score = analyst.get_text_score(text, scorer, words=3)
+
+        assert passages == ["good one two", "three four five", "six"]
+        assert score == pytest.approx((3 - 3 - 1) / 7)
+        assert np.isnan(analyst.get_text_score(" ", scorer))
+        assert len(passages) == 3
+
+    def test_a_missing_score_is_an_error(self) -> None:
+        """Test a model that drops a passage raises."""
+        with pytest.raises(ValueError, match="1 scores for 2"):
+            analyst.get_text_score("one two", lambda texts: [0.5], words=1)

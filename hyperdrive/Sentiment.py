@@ -1,7 +1,10 @@
 """Analysis of attention and text."""
 
-from collections.abc import Iterable
+import re
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
 from datetime import time
+from math import sqrt
 from typing import Any
 
 import numpy as np
@@ -10,6 +13,11 @@ import pandas as pd
 from . import Constants as C
 
 TONES = {"positive": 1, "neutral": 0, "negative": -1}
+WORD = re.compile(r"[a-z]+")
+
+# A text model: it takes a list of passages and returns one score for each, from -1
+# (negative) to 1 (positive).
+Scorer = Callable[[list[str]], Sequence[float]]
 
 
 class Analyst:
@@ -83,3 +91,76 @@ class Analyst:
         scores = df.assign(**{C.TIME: day}).groupby([C.SYMBOL, C.TIME])[C.SCORE]
         columns = {"mean": C.SCORE, "count": C.COUNT}
         return scores.agg(["mean", "count"]).rename(columns=columns).reset_index()
+
+    def get_similarity(self, old: str, new: str) -> tuple[float, float]:
+        """Compare the words of two texts, without numbers, case, or order.
+
+        Args:
+            old: First text.
+            new: Second text.
+
+        Returns:
+            The cosine of the two word counts, and the Jaccard index: the share of
+            all the different words that is in both texts. Each goes from 0 (no word
+            in common) to 1, and is NaN if a text has no words.
+        """
+        before, after = (Counter(WORD.findall(text.lower())) for text in (old, new))
+        if not before or not after:
+            return np.nan, np.nan
+        shared = before.keys() & after.keys()
+        product = sum(before[word] * after[word] for word in shared)
+        squares = [sum(n * n for n in words.values()) for words in (before, after)]
+        cosine = product / sqrt(squares[0] * squares[1])
+        return cosine, len(shared) / len(before.keys() | after.keys())
+
+    def compare_filings(
+        self, filings: pd.DataFrame, column: str = C.TEXT
+    ) -> pd.DataFrame:
+        """Compare each filing with the same company's previous one of its form.
+
+        Args:
+            filings: Filings with [TIME, CIK, FORM, PERIOD] columns and their text,
+                as from Edgar.get_filing_texts, of any number of companies.
+            column: Column of the text, such as RISKS or MDA (default: TEXT).
+
+        Returns:
+            The filings from old to new with the columns COSINE and JACCARD. They
+            are NaN for the first filing, and where either filing lacks the text.
+        """
+        df = filings.sort_values([C.TIME, C.PERIOD], ignore_index=True)
+        texts = df[column].fillna("")
+        previous = texts.groupby([df[C.CIK], df[C.FORM]]).shift().fillna("")
+        pairs = [
+            self.get_similarity(old, new)
+            for old, new in zip(previous, texts, strict=True)
+        ]
+        df[[C.COSINE, C.JACCARD]] = np.array(pairs, dtype=float).reshape(-1, 2)
+        return df
+
+    def get_text_score(self, text: str, scorer: Scorer, words: int = 200) -> float:
+        """Score a text of any length with the caller's own text model.
+
+        Many models read a few hundred words at most, so the model gets the text in
+        passages. A model knows the time it was trained in: test a rule only on texts
+        from after its training data ends.
+
+        Args:
+            text: Text to score, such as a part of a filing.
+            scorer: Model that returns a score from -1 to 1 for each passage.
+            words: Most words in a passage (default: 200).
+
+        Returns:
+            The mean score, in which each passage counts by its words, or NaN for an
+            empty text.
+
+        Raises:
+            ValueError: If the model does not return one score for each passage.
+        """
+        split = text.split()
+        if not split:
+            return np.nan
+        parts = [split[idx : idx + words] for idx in range(0, len(split), words)]
+        scores = scorer([" ".join(part) for part in parts])
+        if len(scores) != len(parts):
+            raise ValueError(f"The model gave {len(scores)} scores for {len(parts)}.")
+        return float(np.average(scores, weights=[len(part) for part in parts]))
