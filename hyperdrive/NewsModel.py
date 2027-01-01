@@ -55,6 +55,10 @@ class NewsModel:
         self.batch = batch
         self.parts: tuple[Any, Any] | None = None
 
+    def __getstate__(self) -> dict[str, Any]:
+        """Leave the weights out of a pickle, since the revision names them."""
+        return {**self.__dict__, "parts": None}
+
     def load(self) -> tuple[Any, Any]:
         """Load the tokenizer and the weights once, on the CPU.
 
@@ -153,6 +157,22 @@ class NewsModel:
         chances, _ = self.read(texts, companies)
         return chances[:, 0] - chances[:, 1]
 
+    def read_articles(
+        self, articles: pd.DataFrame, names: Mapping[str, str] | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Judge the title of each article for its company.
+
+        Args:
+            articles: Articles as for score_articles.
+            names: Company name of each symbol (default: the symbol itself).
+
+        Returns:
+            The chances and the inner features, as from read.
+        """
+        names = names or {}
+        companies = [names.get(symbol, symbol) for symbol in articles[C.SYMBOL]]
+        return self.read(articles[C.TITLE].fillna("").tolist(), companies)
+
     def score_articles(
         self, articles: pd.DataFrame, names: Mapping[str, str] | None = None
     ) -> pd.DataFrame:
@@ -167,10 +187,8 @@ class NewsModel:
         Returns:
             The articles with a SCORE column, for Analyst.get_score_table.
         """
-        names = names or {}
-        companies = [names.get(symbol, symbol) for symbol in articles[C.SYMBOL]]
-        scores = self.get_scores(articles[C.TITLE].fillna("").tolist(), companies)
-        return articles.assign(**{C.SCORE: scores})
+        chances, _ = self.read_articles(articles, names)
+        return articles.assign(**{C.SCORE: chances[:, 0] - chances[:, 1]})
 
     def get_scorer(self, company: str) -> Scorer:
         """Get the scorer of one company, for Analyst.get_text_score.
