@@ -66,8 +66,9 @@ while it is at most five days old, and only once. The runner reserves the
 A run while the market is open brings the account to the latest target. It sells
 first, waits up to a minute for the proceeds, buys with the cash that is there, and
 records each order in the bucket. An account that owes at most 1% of its equity has
-no cash to spend until its sales have paid that back. A larger debit fails the run
-before its first order.
+no cash to spend until its sales have paid that back. Whole shares and the $1 minimum
+of an order can leave a part of it unpaid. A larger debit fails the run before its next
+order.
 If a run stops halfway, the next one finds its orders at the broker by their IDs
 and finishes that target before it takes a newer one. Nothing else may trade in
 the account, so `rebalance` switches off the pull request job that trades in the
