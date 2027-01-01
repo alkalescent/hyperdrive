@@ -135,6 +135,66 @@ class Polygon(MarketData):
             func=_get_splits, symbol=symbol, timeframe=timeframe, **kwargs
         )
 
+    def get_news(
+        self, symbol: str = "", timeframe: str = "max", **kwargs: Any
+    ) -> pd.DataFrame:
+        """Fetch news articles about a US stock, with their sentiment toward it.
+
+        The free plan goes back two years. Articles from before 2024-07-02 17:46 UTC
+        have no sentiment, and neither has one that Polygon judged for other stocks only.
+
+        Args:
+            symbol: The stock symbol.
+            timeframe: Time range for data (default: "max").
+            **kwargs: Additional arguments.
+
+        Returns:
+            DataFrame from old to new with [SYMBOL, TIME, ARTICLE, PUBLISHER, TITLE,
+            LINK, SENTIMENT, REASON] columns. TIME is the publication in UTC.
+            SENTIMENT is positive, neutral, negative, or empty.
+        """
+
+        def _get_news(symbol: str, timeframe: str = "max") -> pd.DataFrame:
+            def _get_row(news: Any) -> dict[str, Any]:
+                # An article has one insight for each stock that it is about
+                insights = {item.ticker: item for item in news.insights or []}
+                insight = insights.get(symbol)
+                return {
+                    C.SYMBOL: symbol,
+                    C.TIME: news.published_utc,
+                    C.ARTICLE: news.id,
+                    C.PUBLISHER: news.publisher.name if news.publisher else None,
+                    C.TITLE: news.title,
+                    C.LINK: news.article_url,
+                    C.SENTIMENT: insight.sentiment if insight else None,
+                    C.REASON: insight.sentiment_reasoning if insight else None,
+                }
+
+            self.obey_free_limit(C.POLY_FREE_DELAY)
+            try:
+                start, _ = self.traveller.convert_dates(timeframe)
+                response = self.paginate(
+                    self.client.list_ticker_news(
+                        symbol,
+                        published_utc_gte=str(start),
+                        order="asc",
+                        sort="published_utc",
+                        limit=C.POLY_MAX_LIMIT,
+                    ),
+                    _get_row,
+                )
+            finally:
+                self.log_api_call_time()
+            columns = [C.SYMBOL, C.TIME, C.ARTICLE, C.PUBLISHER, C.TITLE, C.LINK]
+            columns = pd.Index([*columns, C.SENTIMENT, C.REASON])
+            df = pd.DataFrame(response, columns=columns)
+            df[C.TIME] = pd.to_datetime(df[C.TIME], utc=True).dt.tz_localize(None)
+            return df
+
+        return self.try_again(
+            func=_get_news, symbol=symbol, timeframe=timeframe, **kwargs
+        )
+
     def get_ohlc(
         self, symbol: str = "", timeframe: str = "max", **kwargs: Any
     ) -> pd.DataFrame:

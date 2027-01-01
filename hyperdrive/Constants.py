@@ -104,6 +104,16 @@ POS = "Pos"
 NEG = "Neg"
 DELTA = "Delta"
 VIEWS = "Views"
+SCORE = "Score"
+COUNT = "Count"
+
+# News
+ARTICLE = "Article"  # the provider's ID
+PUBLISHER = "Publisher"
+TITLE = "Title"
+LINK = "Link"
+SENTIMENT = "Sentiment"
+REASON = "Reason"
 
 # Unemployment
 UN_RATE = "UnRate"
