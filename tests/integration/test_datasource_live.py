@@ -116,3 +116,16 @@ class TestWikimediaIntegration:
         assert list(df.columns) == [C.TIME, C.VIEWS]
         assert len(df) == 7
         assert (df[C.VIEWS] > 0).all()
+
+
+class TestAlternativeMeIntegration:
+    """Integration tests for alternative.me's index."""
+
+    def test_alternative_me_live_fear_greed(self) -> None:
+        """Test the real index from its first day."""
+        from hyperdrive.DataSource import AlternativeMe
+
+        df = AlternativeMe().get_fear_greed()
+        assert list(df.columns) == [C.TIME, C.FEAR_GREED]
+        assert df[C.TIME].iloc[0].date().isoformat() == "2018-02-01"
+        assert df[C.FEAR_GREED].between(0, 100).all()

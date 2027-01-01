@@ -104,6 +104,7 @@ POS = "Pos"
 NEG = "Neg"
 DELTA = "Delta"
 VIEWS = "Views"
+FEAR_GREED = "FearGreed"  # from 0, extreme fear, to 100, extreme greed
 SCORE = "Score"
 COUNT = "Count"
 
@@ -446,6 +447,14 @@ class PathFinder:
         # A title can hold characters that a file name cannot, such as / and :
         name = quote(article.replace(" ", "_"), safe="")
         return os.path.join(DATA_DIR, SENT_DIR, WIKI_DIR, f"{name}.csv")
+
+    def get_fear_greed_path(self) -> str:
+        """Get the path to the Crypto Fear and Greed index CSV.
+
+        Returns:
+            Path to the index CSV file.
+        """
+        return os.path.join(DATA_DIR, SENT_DIR, "fear_greed.csv")
 
     def get_headers_path(self) -> str:
         """Get the path to the block headers read since the compiled checkpoint.

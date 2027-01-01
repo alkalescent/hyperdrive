@@ -130,6 +130,12 @@ class TestPathFinder:
             "data", "sentiment", "wikimedia", "S%2F4HANA_Inc..csv"
         )
 
+    def test_get_fear_greed_path(self) -> None:
+        """Test path to the Crypto Fear and Greed index."""
+        assert finder.get_fear_greed_path() == os.path.join(
+            "data", "sentiment", "fear_greed.csv"
+        )
+
     def test_get_headers_path(self) -> None:
         """Test path to the saved Bitcoin block headers."""
         assert finder.get_headers_path() == os.path.join(

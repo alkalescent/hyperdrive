@@ -656,6 +656,7 @@ class TestMarketDataSave:
             ("save_s2f_ratio", "get_s2f_ratio", "get_s2f_path", C.TIME, {}),
             ("save_diff_ribbon", "get_diff_ribbon", "get_diff_ribbon_path", C.TIME, {}),
             ("save_sopr", "get_sopr", "get_sopr_path", C.TIME, {}),
+            ("save_fear_greed", "get_fear_greed", "get_fear_greed_path", C.TIME, {}),
             (
                 "save_page_views",
                 "get_page_views",
