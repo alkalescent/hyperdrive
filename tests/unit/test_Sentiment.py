@@ -163,6 +163,25 @@ class TestDailyScores:
             ("MSFT", "2026-12-30", -1.0, 1),
         ]
 
+    def test_a_text_counts_from_the_time_it_existed(self) -> None:
+        """Test a changed article counts on the day of the text that is known."""
+        rows = [
+            # The provider shows only the text of Wednesday for an article of Monday
+            ("ACME", "2026-03-02 15:00", "2026-03-04 15:00", "a", "positive"),
+            # Both versions are stored, so the later one counts for nothing
+            ("BOLT", "2026-03-02 15:00", "2026-03-04 15:00", "b", "negative"),
+            ("BOLT", "2026-03-02 15:00", "2026-03-02 15:01", "b", "neutral"),
+        ]
+        columns = [C.SYMBOL, C.TIME, C.UPDATED, C.ARTICLE, C.SENTIMENT]
+        articles = pd.DataFrame(rows, columns=pd.Index(columns))
+        for column in (C.TIME, C.UPDATED):
+            articles[column] = pd.to_datetime(articles[column])
+
+        assert get_rows(analyst.get_daily_scores(articles)) == [
+            ("ACME", "2026-03-04", 1, 1),
+            ("BOLT", "2026-03-02", 0, 1),
+        ]
+
     def test_no_articles(self) -> None:
         """Test an empty frame gives no scores."""
         articles = get_articles([("2024-01-02 15:00", None)])

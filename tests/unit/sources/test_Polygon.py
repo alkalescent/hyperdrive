@@ -95,6 +95,7 @@ class TestPolygonNews:
                 "id": "b",
                 "published_utc": "2026-12-30T20:30:00Z",
                 "title": "Case closed",
+                "description": "A court decided.",
                 "article_url": "https://news.example/b",
                 "publisher": {"name": "Example News"},
                 "insights": insights,
@@ -115,6 +116,7 @@ class TestPolygonNews:
         mock_polygon_client.list_ticker_news.assert_called_once_with(
             "AAPL",
             published_utc_gte="2024-01-01",
+            published_utc_lt=None,
             order="asc",
             sort="published_utc",
             limit=C.POLY_MAX_LIMIT,
@@ -127,6 +129,7 @@ class TestPolygonNews:
             C.ARTICLE: "b",
             C.PUBLISHER: "Example News",
             C.TITLE: "Case closed",
+            C.SUMMARY: "A court decided.",
             C.LINK: "https://news.example/b",
             C.SENTIMENT: "positive",
             C.REASON: "Won.",
@@ -156,6 +159,57 @@ class TestPolygonNews:
         assert waits == []
         polygon.get_news(symbol="AAPL", retries=1)
         assert waits == [C.POLY_FREE_DELAY]
+
+    def test_get_market_news(
+        self, polygon: Any, mock_polygon_client: MagicMock
+    ) -> None:
+        """Test one pass over a day gives each article's symbols their own row."""
+        insight = {"ticker": "BOLT", "sentiment": "negative"}
+        replies = [
+            {"id": "a", "published_utc": "2026-12-30T00:00:00Z", "tickers": ["ACME"]},
+            {
+                "id": "b",
+                "published_utc": "2026-12-30T23:59:59Z",
+                "tickers": ["ACME", "BOLT"],
+                "insights": [insight, {"ticker": "CORT", "sentiment": "neutral"}],
+            },
+            {"id": "c", "published_utc": "2026-12-30T23:59:59Z"},
+        ]
+        mock_polygon_client.list_ticker_news.return_value = map(
+            TickerNews.from_dict, replies
+        )
+
+        df = polygon.get_market_news("2026-12-30")
+
+        mock_polygon_client.list_ticker_news.assert_called_once_with(
+            None,
+            published_utc_gte="2026-12-30",
+            published_utc_lt="2026-12-31",
+            order="asc",
+            sort="published_utc",
+            limit=C.POLY_MAX_LIMIT,
+        )
+        columns = [C.ARTICLE, C.SYMBOL, C.SENTIMENT]
+        assert df[columns].to_numpy().tolist() == [
+            ["a", "ACME", None],
+            ["b", "ACME", None],
+            ["b", "BOLT", "negative"],
+            ["b", "CORT", "neutral"],
+            ["c", None, None],
+        ]
+
+    @pytest.mark.parametrize(("free", "first"), [(True, "2025-01-01"), (False, None)])
+    def test_the_free_plan_starts_two_years_ago(
+        self, polygon: Any, free: bool, first: str | None
+    ) -> None:
+        """Test a day before the plan's history is not asked for."""
+        polygon.free = free
+        polygon.traveller.convert_dates = lambda timeframe: {
+            "2y": ("2025-01-01", "2026-12-31")
+        }[timeframe]
+        days = polygon.get_news_days("2024-07-02")
+        assert days[0] == (first or "2024-07-02")
+        assert days == sorted(set(days))
 
 
 class TestPolygonIntraday:

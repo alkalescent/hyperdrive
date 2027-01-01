@@ -66,7 +66,9 @@ class Analyst:
         Args:
             articles: Articles with [SYMBOL, TIME, ARTICLE, SENTIMENT] columns, as
                 from Polygon.get_news. TIME is in UTC. A SCORE column, as from
-                NewsModel.score_articles, takes the place of SENTIMENT.
+                NewsModel.score_articles, takes the place of SENTIMENT. With an
+                UPDATED column, as from AlpacaData.get_news, an article counts from
+                the time of its text, and only its first version counts.
             days: Trading days, such as the TIME column of daily prices (default:
                 every calendar day). News of a weekend then counts for Monday.
             close: Time of day in New York. An earlier one, such as "13:00", leaves
@@ -77,7 +79,11 @@ class Analyst:
             (all negative) to 1 (all positive), over the COUNT articles that have a
             sentiment. A day without one has no row.
         """
-        df = articles.drop_duplicates([C.SYMBOL, C.ARTICLE])
+        known = articles[C.TIME]
+        if C.UPDATED in articles:
+            known = articles[[C.TIME, C.UPDATED]].max(axis=1)
+        df = articles.assign(**{C.TIME: known}).sort_values(C.TIME, kind="stable")
+        df = df.drop_duplicates([C.SYMBOL, C.ARTICLE])
         if C.SCORE not in df:
             df = df.assign(**{C.SCORE: df[C.SENTIMENT].map(TONES)})
         df = df.dropna(subset=[C.SCORE])

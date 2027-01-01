@@ -288,3 +288,134 @@ def test_stock_pages_keep_adjusted_rows(
             "page_token": ["second"],
         },
     ]
+
+
+class TestAlpacaNews:
+    """Unit tests for the news articles from Alpaca."""
+
+    URL = "https://data.alpaca.markets/v1beta1/news"
+
+    @staticmethod
+    def article(number: int, **changes: Any) -> dict[str, Any]:
+        """Build an article in the form of Alpaca's documentation."""
+        return {
+            "id": number,
+            "headline": f"Headline {number}",
+            "author": "A. Writer",
+            "created_at": "2026-12-30T20:30:00Z",
+            "updated_at": "2026-12-30T20:30:01Z",
+            "summary": "In short.",
+            "content": "<p>In full.</p>",
+            "url": f"https://news.example/{number}",
+            "images": [],
+            "symbols": ["ACME"],
+            "source": "example",
+        } | changes
+
+    def queries(self, api: responses.RequestsMock) -> list[dict[str, list[str]]]:
+        """List the query of each news request."""
+        urls = [str(call.request.url) for call in api.calls]
+        return [parse_qs(urlsplit(url).query) for url in urls if self.URL in url]
+
+    def test_get_market_news(
+        self,
+        alpaca_data: Any,
+        mock_alpaca_api: responses.RequestsMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Test every page of a day is read, at the pace of the free plan."""
+        waits: list[float] = []
+        monkeypatch.setattr("hyperdrive.DataSource.time", lambda: 1000.0)
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", waits.append)
+        changed = self.article(1, created_at="2020-05-04T10:00:00Z")
+        pages = [
+            {"news": [self.article(2), changed], "next_page_token": "p2"},
+            {
+                "news": [
+                    self.article(3, symbols=["ACME", "BTCUSD", "ACME"]),
+                    self.article(4, symbols=[]),
+                ],
+                "next_page_token": None,
+            },
+        ]
+        for page in pages:
+            mock_alpaca_api.add(responses.GET, self.URL, json=page)
+
+        df = alpaca_data.get_market_news("2026-12-30")
+
+        first, second = self.queries(mock_alpaca_api)
+        assert first == {
+            "sort": ["asc"],
+            "limit": ["50"],
+            "include_content": ["false"],
+            "start": ["2026-12-30T00:00:00Z"],
+            "end": ["2026-12-30T23:59:59Z"],
+        }
+        assert second == first | {"page_token": ["p2"]}
+        assert waits == [C.ALPACA_FREE_DELAY]
+        # Alpaca allows 200 requests a minute
+        assert 60 / C.ALPACA_FREE_DELAY <= 200
+        assert df[[C.ARTICLE, C.SYMBOL]].to_numpy().tolist() == [
+            ["1", "ACME"],
+            ["2", "ACME"],
+            ["3", "ACME"],
+            ["3", "BTCUSD"],
+            ["4", None],
+        ]
+        assert df.iloc[0].to_dict() == {
+            C.SYMBOL: "ACME",
+            C.TIME: pd.Timestamp("2020-05-04 10:00"),
+            C.UPDATED: pd.Timestamp("2026-12-30 20:30:01"),
+            C.ARTICLE: "1",
+            C.PUBLISHER: "example",
+            C.TITLE: "Headline 1",
+            C.SUMMARY: "In short.",
+            C.LINK: "https://news.example/1",
+        }
+
+    @pytest.mark.parametrize("symbol", ["ACME", "BTC/USD"])
+    def test_get_news(
+        self, alpaca_data: Any, mock_alpaca_api: responses.RequestsMock, symbol: str
+    ) -> None:
+        """Test a stock or coin gets its own rows, with the whole article on request."""
+        name = symbol.replace("/", "")
+        news = [self.article(1, symbols=["OTHER", name])]
+        mock_alpaca_api.add(responses.GET, self.URL, json={"news": news})
+
+        df = alpaca_data.get_news(symbol=symbol, timeframe="max", content=True)
+
+        (query,) = self.queries(mock_alpaca_api)
+        assert query["symbols"] == [name]
+        assert query["start"] == ["2015-01-01"]
+        assert query["include_content"] == ["true"]
+        assert df[[C.SYMBOL, C.CONTENT]].to_numpy().tolist() == [
+            [symbol, "<p>In full.</p>"]
+        ]
+
+    def test_no_articles(
+        self, alpaca_data: Any, mock_alpaca_api: responses.RequestsMock
+    ) -> None:
+        """Test an empty day gives an empty frame with every column."""
+        mock_alpaca_api.add(responses.GET, self.URL, json={"news": []})
+        df = alpaca_data.get_market_news("2026-12-30")
+        assert df.empty
+        assert {C.SYMBOL, C.TIME, C.UPDATED, C.ARTICLE}.issubset(df.columns)
+
+    def test_a_refusal_names_its_status_only(
+        self, alpaca_data: Any, mock_alpaca_api: responses.RequestsMock
+    ) -> None:
+        """Test an error holds neither the reply nor the keys."""
+        mock_alpaca_api.add(responses.GET, self.URL, status=403, body="Reply text")
+        with pytest.raises(Exception, match="Alpaca for news") as error:
+            alpaca_data.get_market_news("2026-12-30", retries=1)
+        assert error.value.args[1:] == (403,)
+
+    def test_a_repeated_page_ends_the_request(
+        self, alpaca_data: Any, mock_alpaca_api: responses.RequestsMock
+    ) -> None:
+        """Test a page that names itself as the next one raises."""
+        page = {"news": [self.article(1)], "next_page_token": "same"}
+        mock_alpaca_api.add(responses.GET, self.URL, json=page)
+        with pytest.raises(ValueError, match="repeated"):
+            alpaca_data.get_market_news("2026-12-30", retries=1)
+        assert len(self.queries(mock_alpaca_api)) == 2

@@ -183,7 +183,7 @@ def test_score_articles(hub: SimpleNamespace) -> None:
             C.SYMBOL: ["ACM", "BLT", "ACM"],
             C.TITLE: ["Acme wins and BLT loses", "Acme wins and BLT loses", None],
         },
-        index=[7, 3, 5],
+        index=pd.Index([7, 3, 5]),
     )
 
     scored = NewsModel().score_articles(articles, {"ACM": "Acme"})
