@@ -140,10 +140,12 @@ jobs:
     
     steps:
     - name: Create Release
-      uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
-      with:
-        tag_name: ${{ needs.version.outputs.tag_name }}
-        body: |
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ needs.version.outputs.tag_name }}
+        # GitHub adds its generated notes below these.
+        NOTES: |
           ## 📦 Installation
           
           ```bash
@@ -154,8 +156,9 @@ jobs:
           ```bash
           uv pip install hyperdrive==${{ needs.version.outputs.pypi_version }}
           ```
-        generate_release_notes: true
-        draft: false
+      run: >-
+        gh release create "$TAG" --verify-tag --title "$TAG"
+        --notes "$NOTES" --generate-notes
 
   smoke-pypi:
     name: Smoke PyPI
