@@ -151,10 +151,16 @@ the number.
 
 ## Pruning
 
-Once a month, look for functions that no module, script, or workflow here and no project that installs
-the package uses. Remove them with the tests that only hold them, and name them in the pull request. A
-workflow that is switched off with a note on when it returns stays. Git and the release notes keep the
-history, so `AGENTS.md` and `README.md` describe only the current state.
+Code a person wrote stays, also when nothing here calls it: the reference implementations in
+`hyperdrive/Calculus.py`, the file operations in `hyperdrive/Storage.py` and `hyperdrive/FileOps.py`,
+and the scripts in `scripts/` and `util/` are used from outside this repository. Everything in
+`3e8569a8c` (2026-08-24), the last commit before agents worked here, counts as written by a person.
+When such a function has to change, keep its name and what it returns.
+
+Once a month, look for functions an agent added later that no module, script, or workflow uses. Remove
+them with the tests that only hold them, and name them in the pull request. A workflow that is switched
+off with a note on when it returns stays. Git and the release notes keep the history, so `AGENTS.md`
+and `README.md` describe only the current state.
 
 ## Order Code Changes
 

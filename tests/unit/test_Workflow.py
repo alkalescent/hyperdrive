@@ -1,4 +1,4 @@
-"""Tests for the workflow files in .github/workflows."""
+"""Tests for the Workflow module."""
 
 import os
 import re
@@ -6,15 +6,18 @@ import runpy
 import subprocess
 import sys
 import tomllib
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
 import yaml
 
 from hyperdrive.TimeMachine import TimeTraveller
+from hyperdrive.Workflow import Flow
+
+flow = Flow()
 
 WORKFLOWS = {
     path.stem: yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -332,3 +335,113 @@ def test_the_job_that_may_publish_builds_nothing() -> None:
     project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
     tools = project["build-system"]["requires"]
     assert tools and all("==" in tool for tool in tools)
+
+
+class TestWorkFlow:
+    """Tests for the Flow workflow management class."""
+
+    def test_get_workflow_start_time(self) -> None:
+        """Test getting scheduled start time for workflows."""
+        with patch("hyperdrive.Workflow.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 6, 15, tzinfo=UTC)
+            assert flow.get_workflow_start_time("dividends") == datetime(
+                2026, 6, 1, 12, tzinfo=UTC
+            )
+        with pytest.raises(AttributeError):
+            flow.get_workflow_start_time("test")
+
+    def test_is_workflow_running(self) -> None:
+        """Test checking if a workflow is currently running."""
+        with patch("hyperdrive.Workflow.MarketData") as MockMD:
+            md = MagicMock()
+            md.get_symbols.return_value = ["AAPL", "AMZN"]
+            MockMD.return_value = md
+            assert not flow.is_workflow_running("indicators")
+
+    def test_is_workflow_running_ohlc(self) -> None:
+        """Test is_workflow_running with ohlc workflow."""
+        # Mock to control time and symbols
+        with patch.object(flow, "get_workflow_start_time") as mock_time:
+            mock_time.return_value = datetime.now(UTC)  # Now, aware
+
+            with patch("hyperdrive.Workflow.MarketData") as MockMD:
+                md = MagicMock()
+                md.get_symbols.return_value = ["AAPL", "AMZN"]
+                MockMD.return_value = md
+
+                # Should be running since we just started
+                result = flow.is_workflow_running("ohlc")
+                assert result is True
+
+    def test_is_workflow_running_dividends(self) -> None:
+        """Test is_workflow_running with dividends workflow."""
+        with patch.object(flow, "get_workflow_start_time") as mock_time:
+            # Set start time to far in the past (timezone-aware)
+            mock_time.return_value = datetime(2020, 1, 1, 0, 0, tzinfo=UTC)
+
+            with patch("hyperdrive.Workflow.MarketData") as MockMD:
+                md = MagicMock()
+                md.get_symbols.return_value = ["AAPL"]
+                MockMD.return_value = md
+
+                # Should NOT be running since start time is in the past
+                result = flow.is_workflow_running("dividends")
+                assert result is False
+
+    def test_is_workflow_running_splits(self) -> None:
+        """Test is_workflow_running with splits workflow."""
+        with patch.object(flow, "get_workflow_start_time") as mock_time:
+            mock_time.return_value = datetime(2020, 1, 1, 0, 0, tzinfo=UTC)
+
+            with patch("hyperdrive.Workflow.MarketData") as MockMD:
+                md = MagicMock()
+                md.get_symbols.return_value = ["AAPL"]
+                MockMD.return_value = md
+
+                result = flow.is_workflow_running("splits")
+                assert result is False
+
+    def test_is_workflow_running_intraday(self) -> None:
+        """Test is_workflow_running with intraday workflow."""
+        with patch.object(flow, "get_workflow_start_time") as mock_time:
+            mock_time.return_value = datetime(2020, 1, 1, 0, 0, tzinfo=UTC)
+
+            with patch("hyperdrive.Workflow.MarketData") as MockMD:
+                md = MagicMock()
+                md.get_symbols.return_value = ["AAPL"]
+                MockMD.return_value = md
+
+                result = flow.is_workflow_running("intraday")
+                assert result is False
+
+    def test_is_any_workflow_running(self) -> None:
+        """Test is_any_workflow_running returns False when no workflows running."""
+        with patch.object(flow, "is_workflow_running") as mock_running:
+            mock_running.return_value = False
+
+            result = flow.is_any_workflow_running()
+            assert result is False
+            assert mock_running.call_count == 4  # ohlc, intraday, dividends, splits
+
+    def test_is_any_workflow_running_one_active(self) -> None:
+        """Test is_any_workflow_running returns True when one workflow running."""
+        with patch.object(flow, "is_workflow_running") as mock_running:
+            # Return True for first workflow, False for rest
+            mock_running.side_effect = [True, False, False, False]
+
+            result = flow.is_any_workflow_running()
+            assert result is True
+
+    def test_calendar_scope_reserves_crypto_time(self) -> None:
+        """Keep the Polygon slot reserved after the last stock request."""
+        start = datetime(2026, 12, 29, 16, tzinfo=UTC)
+        with (
+            patch.object(flow, "get_workflow_start_time", return_value=start),
+            patch("hyperdrive.Workflow.MarketData") as market,
+            patch("hyperdrive.Workflow.datetime") as clock,
+        ):
+            market.return_value.get_symbols.return_value = ["AAPL"]
+            clock.now.return_value = start + timedelta(seconds=60)
+            assert flow.is_workflow_running("intraday", buffer_min=0)
+            clock.now.return_value = start + timedelta(seconds=300)
+            assert not flow.is_workflow_running("intraday", buffer_min=0)
