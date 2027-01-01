@@ -9,8 +9,10 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 from market_samples import polygon_bar
+from massive.rest.models import TickerNews
 
 from hyperdrive import Constants as C
+from hyperdrive.Sentiment import Analyst
 
 
 class TestPolygon:
@@ -76,6 +78,84 @@ class TestPolygon:
             delattr(polygon, "last_api_call_time")
         polygon.log_api_call_time()
         assert hasattr(polygon, "last_api_call_time")
+
+
+class TestPolygonNews:
+    """Unit tests for Polygon's news articles."""
+
+    def test_get_news(self, polygon: Any, mock_polygon_client: MagicMock) -> None:
+        """Test an article gets the sentiment of the requested stock only."""
+        insights = [
+            {"ticker": "MSFT", "sentiment": "negative", "sentiment_reasoning": "Lost."},
+            {"ticker": "AAPL", "sentiment": "positive", "sentiment_reasoning": "Won."},
+        ]
+        replies = [
+            {"id": "a", "published_utc": "2024-07-01T12:00:00Z", "title": "Early"},
+            {
+                "id": "b",
+                "published_utc": "2026-12-30T20:30:00Z",
+                "title": "Case closed",
+                "article_url": "https://news.example/b",
+                "publisher": {"name": "Example News"},
+                "insights": insights,
+            },
+            {
+                "id": "c",
+                "published_utc": "2026-12-31T01:00:00Z",
+                "insights": [insights[0]],
+            },
+        ]
+        mock_polygon_client.list_ticker_news.return_value = map(
+            TickerNews.from_dict, replies
+        )
+        polygon.traveller.convert_dates = lambda timeframe: ("2024-01-01", "2026-12-31")
+
+        df = polygon.get_news(symbol="AAPL", timeframe="3y")
+
+        mock_polygon_client.list_ticker_news.assert_called_once_with(
+            "AAPL",
+            published_utc_gte="2024-01-01",
+            order="asc",
+            sort="published_utc",
+            limit=C.POLY_MAX_LIMIT,
+        )
+        assert df[C.ARTICLE].tolist() == ["a", "b", "c"]
+        assert df[C.SENTIMENT].tolist() == [None, "positive", None]
+        assert df.iloc[1].to_dict() == {
+            C.SYMBOL: "AAPL",
+            C.TIME: pd.Timestamp("2026-12-30 20:30"),
+            C.ARTICLE: "b",
+            C.PUBLISHER: "Example News",
+            C.TITLE: "Case closed",
+            C.LINK: "https://news.example/b",
+            C.SENTIMENT: "positive",
+            C.REASON: "Won.",
+        }
+        scores = Analyst().get_daily_scores(df)
+        assert scores[[C.SCORE, C.COUNT]].to_numpy().tolist() == [[1, 1]]
+
+    def test_get_news_without_articles(
+        self, polygon: Any, mock_polygon_client: MagicMock
+    ) -> None:
+        """Test a stock without news gives an empty frame with every column."""
+        mock_polygon_client.list_ticker_news.return_value = iter([])
+        df = polygon.get_news(symbol="AAPL", timeframe="1d")
+        assert df.empty
+        assert {C.SYMBOL, C.TIME, C.ARTICLE, C.SENTIMENT}.issubset(df.columns)
+
+    def test_get_news_keeps_the_rate_limit(
+        self, polygon: Any, mock_polygon_client: MagicMock, monkeypatch: Any
+    ) -> None:
+        """Test a second request waits for its turn, also after a failed one."""
+        waits: list[float] = []
+        monkeypatch.setattr("hyperdrive.DataSource.time", lambda: 1000.0)
+        monkeypatch.setattr("hyperdrive.DataSource.sleep", waits.append)
+        mock_polygon_client.list_ticker_news.side_effect = [ValueError, iter([])]
+        with pytest.raises(ValueError):
+            polygon.get_news(symbol="AAPL", retries=1)
+        assert waits == []
+        polygon.get_news(symbol="AAPL", retries=1)
+        assert waits == [C.POLY_FREE_DELAY]
 
 
 class TestPolygonIntraday:

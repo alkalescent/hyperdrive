@@ -43,6 +43,7 @@ def test_imports() -> None:
         "Exchange",
         "History",
         "Precognition",
+        "Sentiment",
         "Storage",
         "Broker",
         "Constants",

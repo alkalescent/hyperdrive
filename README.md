@@ -17,6 +17,7 @@ Unlike other backtesting libraries, _`hyperdrive`_ specializes in data collectio
 ## ✨ Features
 
 - **Data Collection**: Aggregate market data from Polygon, Alpaca, BLS, Bitview, and Bitcoin's block headers
+- **Sentiment**: News sentiment, SEC filings, and Wikipedia page views, with measures that use no later data
 - **Cloud Storage**: Seamless S3 integration for historical data
 - **Backtesting**: Strategy testing with [vectorbt](https://vectorbt.dev/)
 - **AI/ML**: Machine learning predictions with AutoGluon
@@ -253,6 +254,43 @@ pprint(order)
 
 It prints Binance's answer, with the order's ID, status, and fills.
 
+### 5. Analyzing sentiment
+
+Environment Variables:
+
+- `POLYGON` for news
+- `EDGAR_IDENTITY` for filings: a name and an email address, which the SEC asks of every program. They are sent to the SEC only
+
+```python
+from hyperdrive import Constants as C
+from hyperdrive.DataSource import Edgar, Polygon, Wikimedia
+from hyperdrive.Sentiment import Analyst
+
+analyst = Analyst()
+
+# Attention: 0 is an ordinary day, 0.7 about twice the usual page views
+views = Wikimedia().get_page_views("Tesla, Inc.", timeframe="1y")
+attention = analyst.get_abnormal_attention(views.set_index(C.TIME)[C.VIEWS])
+
+# News: the mean sentiment of each day's articles, from -1 to 1
+news = Polygon().get_news(symbol="TSLA", timeframe="1m")
+scores = analyst.get_daily_scores(news)
+
+# Filings: how similar the risk factors are to those of the year before
+filings = Edgar().get_filing_texts("TSLA", timeframe="5y", forms=["10-K"])
+changes = analyst.compare_filings(filings, C.RISKS)
+
+print(attention.tail())
+print(scores.tail())
+print(changes[[C.TIME, C.COSINE, C.JACCARD]])
+```
+
+A later value never changes an earlier result. The page views of a day are known after it ends, a score at the day's close, and a filing may come after the close of its day.
+
+- **Text Models**: `analyst.get_text_score(text, scorer)` scores a text with your own model, a function that returns a score from -1 to 1 for each passage of a list
+- **Delisted Companies**: `Edgar` takes their CIK, the SEC's company number, in place of a symbol
+- **Crypto**: `AlternativeMe().get_fear_greed()` returns the daily [Crypto Fear and Greed index](https://alternative.me/crypto/fear-and-greed-index/) of alternative.me, which asks to be named next to any display of its data
+
 ## 🏗️ Architecture
 
 ### Project Structure
@@ -261,7 +299,8 @@ It prints Binance's answer, with the order's ID, status, and fills.
 hyperdrive/
 ├── hyperdrive/              # Core package
 │   ├── DataSource.py       # Market data: the shared class and every provider
-│   ├── sources/            # One module per provider (Polygon, Alpaca, BLS, Bitcoin, Bitview)
+│   ├── sources/            # One module per provider (Polygon, Alpaca, SEC, Wikimedia, ...)
+│   ├── Sentiment.py        # Measures of attention, news, and filings
 │   ├── Exchange.py         # Trading integrations (Binance, Alpaca, Kraken)
 │   ├── History.py          # Backtesting with vectorbt
 │   ├── Precognition.py     # ML predictions with AutoGluon
@@ -290,11 +329,15 @@ flowchart LR
         BLS[BLS API]
         Bitview[Bitview API]
         BTC[Bitcoin Network]
+        SEC[SEC EDGAR]
+        Wiki[Wikimedia API]
+        FNG[alternative.me API]
     end
     
     subgraph Core["🔧 hyperdrive"]
         DS[DataSource]
         S3[(S3 Storage)]
+        Sent[Sentiment]
         Hist[History]
         ML[Precognition]
     end
@@ -316,6 +359,10 @@ flowchart LR
     BLS --> DS
     Bitview --> DS
     BTC --> DS
+    SEC --> DS
+    Wiki --> DS
+    FNG --> DS
+    DS --> Sent
     DS --> S3
     S3 --> Hist
     Hist --> ML

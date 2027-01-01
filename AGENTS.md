@@ -46,10 +46,11 @@ write the mapping first and let the rest of the code stay unaware of who supplie
 
 ### One Subclass Per Vendor
 
-`MarketData` is subclassed by `Indices`, `AlpacaData`, `Polygon`, `LaborStats`, `BitcoinData`, and
-`Bitview`. `MarketData` and `Indices` are in `DataSource.py`, and each other provider has a module in
-`hyperdrive/sources/` with the name of its class. Callers import all of them from
-`hyperdrive.DataSource`, so a new provider also gets a line at the end of that file.
+`MarketData` is subclassed by `Indices`, `AlpacaData`, `Polygon`, `LaborStats`, `BitcoinData`,
+`Bitview`, `Edgar`, `Wikimedia`, and `AlternativeMe`. `MarketData` and `Indices` are in
+`DataSource.py`, and each other provider has a module in `hyperdrive/sources/` with the name of its
+class. Callers import all of them from `hyperdrive.DataSource`, so a new provider also gets a line at
+the end of that file.
 `CEX` is subclassed by `AlpacaEx`, `Kraken`, and `Binance`. A subclass sets `self.provider` and
 overrides only what genuinely differs. Shared behavior belongs on the base class.
 
@@ -60,6 +61,8 @@ Retry and throttling are written once and reused. Do not hand-roll either at a c
 - `MarketData.try_again` for retries, reading `C.DEFAULT_RETRIES` and `C.DEFAULT_DELAY`
 - `obey_free_limit` and `log_api_call_time` for free-tier spacing
 - `Polygon.paginate` for page walking
+- `Edgar.fetch` for every request to the SEC, which limits a user over all programs and machines. No
+  test or workflow here sends one
 
 The established idiom is a private inner closure returned through the wrapper:
 
