@@ -260,7 +260,8 @@ It prints Binance's answer, with the order's ID, status, and fills.
 ```
 hyperdrive/
 ├── hyperdrive/              # Core package
-│   ├── DataSource.py       # Market data providers (Polygon, Alpaca, BLS)
+│   ├── DataSource.py       # Market data: the shared class and every provider
+│   ├── sources/            # One module per provider (Polygon, Alpaca, BLS, Bitview)
 │   ├── Exchange.py         # Trading integrations (Binance, Alpaca, Kraken)
 │   ├── History.py          # Backtesting with vectorbt
 │   ├── Precognition.py     # ML predictions with AutoGluon
@@ -330,7 +331,7 @@ Run the unit tests:
 make test
 ```
 
-Run with coverage reporting (requires 95% coverage, set in `pyproject.toml`):
+Run with coverage reporting (requires 90% coverage, set in `pyproject.toml`):
 
 ```bash
 make cov

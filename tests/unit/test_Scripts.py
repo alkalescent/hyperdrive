@@ -312,7 +312,7 @@ def test_ohlc_worker_repairs_polygon_history(
     counter = Counter()
     with (
         patch("hyperdrive.FileOps.Store") as store,
-        patch("hyperdrive.DataSource.RESTClient") as client,
+        patch("hyperdrive.sources.Polygon.RESTClient") as client,
     ):
         store.return_value.download_file.side_effect = download
         store.return_value.finder = C.PathFinder()

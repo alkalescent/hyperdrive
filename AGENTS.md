@@ -47,7 +47,9 @@ write the mapping first and let the rest of the code stay unaware of who supplie
 ### One Subclass Per Vendor
 
 `MarketData` is subclassed by `Indices`, `AlpacaData`, `Polygon`, `LaborStats`, `BitcoinData`, and
-`Bitview`.
+`Bitview`. `MarketData` and `Indices` are in `DataSource.py`, and each other provider has a module in
+`hyperdrive/sources/` with the name of its class. Callers import all of them from
+`hyperdrive.DataSource`, so a new provider also gets a line at the end of that file.
 `CEX` is subclassed by `AlpacaEx`, `Kraken`, and `Binance`. A subclass sets `self.provider` and
 overrides only what genuinely differs. Shared behavior belongs on the base class.
 
@@ -206,6 +208,7 @@ and `🧼 chore(lint): improvements 🧼 (#263)`.
 ## Project Structure
 
 - `hyperdrive/`: core library modules (Exchange, DataSource, FileOps, Storage, Calculus, Precognition, TimeMachine, etc.)
+- `hyperdrive/sources/`: one module per provider of market data
 - `tests/unit/`: pytest unit tests (mocked S3 via moto, mocked APIs via responses)
 - `tests/integration/`: integration tests (require real API credentials, marked `@pytest.mark.integration`)
 - `tests/smoke.py`: smoke tests for import validation

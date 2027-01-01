@@ -245,7 +245,7 @@ def mock_file_ops(mock_env_vars: None) -> Generator[dict[str, MagicMock], None, 
 @pytest.fixture
 def mock_polygon_client(mock_env_vars: None) -> Generator[MagicMock, None, None]:
     """Mock Polygon RESTClient."""
-    with patch("hyperdrive.DataSource.RESTClient") as MockClient:
+    with patch("hyperdrive.sources.Polygon.RESTClient") as MockClient:
         client = MagicMock()
 
         # Mock list_dividends
@@ -441,7 +441,7 @@ def bitview(mock_file_ops: dict[str, MagicMock]) -> Generator[Any, None, None]:
     source.client = MagicMock()
     source.client.get_days.side_effect = SAMPLE_LAST_DAYS.copy
     with (
-        patch("hyperdrive.DataSource.time", return_value=BITVIEW_NOW),
+        patch("hyperdrive.sources.Bitview.time", return_value=BITVIEW_NOW),
         patch("hyperdrive.DataSource.sleep"),
     ):
         yield source
@@ -2321,7 +2321,7 @@ def test_polygon_spaces_pages(polygon: Any, monkeypatch: pytest.MonkeyPatch) -> 
     """Wait before crossing a free-tier page boundary and keep later events."""
     steps: list[int] = []
     monkeypatch.setattr(C, "POLY_MAX_LIMIT", 2)
-    monkeypatch.setattr("hyperdrive.DataSource.sleep", steps.append)
+    monkeypatch.setattr("hyperdrive.sources.Polygon.sleep", steps.append)
     polygon.free = True
 
     def pages() -> Generator[int, None, None]:
