@@ -320,22 +320,23 @@ class Polygon(MarketData):
             min: Minute interval for data (default: 1).
             timeframe: Time range for data (default: "max").
             extra_hrs: Include extended hours data (default: False).
-            **kwargs: Options for try_again, which requests each date.
+            **kwargs: Options for try_again, which requests up to
+                C.POLY_MAX_AGGS_DAYS dates at once.
 
         Returns:
-            Generator yielding DataFrames with intraday OHLC data. It raises
-            when a date still fails after its retries.
+            Generator yielding a DataFrame with intraday OHLC data for each
+            date. It raises when a request still fails after its retries.
         """
 
-        def _get_aggs(date: str) -> Any:
+        def _get_aggs(start: str, end: str) -> Any:
             self.obey_free_limit(C.POLY_FREE_DELAY)
             try:
                 return self.client.get_aggs(
                     symbol,
                     min,
                     "minute",
-                    from_=date,
-                    to=date,
+                    from_=start,
+                    to=end,
                     adjusted=True,
                     limit=C.POLY_MAX_AGGS_LIMIT,
                 )
@@ -348,11 +349,14 @@ class Polygon(MarketData):
             if dates == []:
                 raise Exception(f"No dates in timeframe: {timeframe}.")
 
-            for date in dates:
+            for i in range(0, len(dates), C.POLY_MAX_AGGS_DAYS):
+                days = dates[i : i + C.POLY_MAX_AGGS_DAYS]
                 # Retry here. Calling _get_intraday only builds the generator,
                 # so a retry around it would never see a failed request.
-                response = self.try_again(func=_get_aggs, date=date, **kwargs)
-                # get_aggs returns [] for a day without bars, such as a holiday
+                response = self.try_again(
+                    func=_get_aggs, start=days[0], end=days[-1], **kwargs
+                )
+                # get_aggs returns [] for days without bars, such as a holiday
                 if not response:
                     continue
 
@@ -372,9 +376,15 @@ class Polygon(MarketData):
                         .dt.tz_convert(C.TZ)
                         .dt.tz_localize(None)
                     )
-                filename = self.finder.get_intraday_path(symbol, date, self.provider)
-                df = self.standardize_ohlc(symbol, df, filename)
-                df = df[df[C.TIME].dt.strftime(C.DATE_FMT) == date]
-                yield df
+                bar_dates = df["date"].dt.strftime(C.DATE_FMT)
+                for date in days:
+                    bars = df[bar_dates == date]
+                    if bars.empty:
+                        continue
+                    filename = self.finder.get_intraday_path(
+                        symbol, date, self.provider
+                    )
+                    bars = self.standardize_ohlc(symbol, bars, filename)
+                    yield bars[bars[C.TIME].dt.strftime(C.DATE_FMT) == date]
 
         return _get_intraday()
