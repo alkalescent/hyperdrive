@@ -108,10 +108,10 @@ class Analyst:
         days: Iterable[Any] | None = None,
         close: str = "16:00",
     ) -> pd.DataFrame:
-        """Get daily scores that can be kept without the articles behind them.
+        """Get daily scores that stand without the articles behind them.
 
-        Some providers want their articles deleted when a plan ends. Store this table
-        in a file of its own: it holds no title, text, link, or article number.
+        Store this table in a file of its own, apart from the articles: it holds no
+        title, text, link, or article number.
 
         Args:
             articles: Articles as for get_daily_scores.
