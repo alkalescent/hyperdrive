@@ -186,8 +186,8 @@ class Edgar(MarketData):
         Args:
             cik: The company's CIK.
             accession: The filing's accession number.
-            document: File name of the main document. Filings from before 2001 have
-                none, and their text comes from the file of the whole submission.
+            document: File name of the main document. Without one, as for some old
+                filings, the text comes from the file of the whole submission.
 
         Returns:
             The text, with one paragraph or table row per line.
