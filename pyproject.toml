@@ -86,7 +86,6 @@ dev = [
     # of riding along with a lock file refresh.
     "ruff==0.17.8",
     "moto>=5.2.7",
-    "pytest-mock>=3.17.0",
     "responses>=0.26.3",
     "pyyaml>=6.0.3",
     {include-group = "qr"},
