@@ -118,8 +118,13 @@ intact when adding or retiming a workflow.
 
 ### Test Layout
 
-One test file per module, an exact 1:1 mapping. A new module arrives with its test file in the same
-change.
+One test file per module, named after it. A new module arrives with its test file in the same change.
+
+- `tests/unit/sources/` tests `DataSource.py` and the providers of `hyperdrive/sources/`, with their
+  mocked clients in its `conftest.py`. Data that several files use is in `tests/market_samples.py`.
+- `tests/unit/test_AlpacaEx.py` tests `AlpacaEx`, and `test_Exchange.py` the rest of `Exchange.py`.
+- A mock replaces a name in the module that uses it, as in `hyperdrive.sources.Polygon.RESTClient`.
+  `try_again` and `obey_free_limit` wait with `hyperdrive.DataSource.sleep` for every provider.
 
 ### Raising The Bar Incrementally
 
