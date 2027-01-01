@@ -122,9 +122,14 @@ class TestHistorian:
         X_train = hist.preprocess(X, y)[0]
         assert len(X_train) > (len(X) * 0.8)
 
+    def test_undersample(self) -> None:
+        """Test undersampling to balance class distribution."""
+        y_train = hist.undersample(X, y)[2]
+        assert np.mean(y_train) == 0.5
+
     def test_run_classifiers(self) -> None:
         """Test every classifier that does not overfit comes back, best first."""
-        X_train, _, y_train, _ = hist.preprocess(X, y)[:4]
+        X_train, _, y_train, _ = hist.undersample(X, y)[:4]
 
         # scored on the rows it was fitted on, no classifier can look overfit
         clfs = hist.run_classifiers(X_train, X_train, y_train, y_train)

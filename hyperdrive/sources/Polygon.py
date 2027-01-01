@@ -1,0 +1,266 @@
+"""Prices, dividends, and splits from Polygon."""
+
+import os
+from collections.abc import Callable, Generator, Iterator
+from time import sleep
+from typing import Any
+
+import pandas as pd
+from massive import RESTClient
+
+from .. import Constants as C
+from ..DataSource import MarketData
+
+
+class Polygon(MarketData):
+    """Market data provider for Polygon.io API."""
+
+    def __init__(self, token: str | None = None, free: bool = True) -> None:
+        """Initialize the Polygon data provider.
+
+        Args:
+            token: API key (default: from POLYGON env var).
+            free: Use free tier rate limits (default: True).
+        """
+        super().__init__()
+        token = token or os.environ.get("POLYGON")
+        self.client = RESTClient(token)
+        self.provider = "polygon"
+        self.free = free
+
+    def paginate(
+        self,
+        gen: Generator[Any, None, None] | Iterator[Any],
+        apply: Callable[[Any], dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Paginate through API results with rate limiting.
+
+        Args:
+            gen: Generator or iterator yielding API response items.
+            apply: Function to transform each item.
+
+        Returns:
+            List of transformed results.
+        """
+        results: list[dict[str, Any]] = []
+        for idx, item in enumerate(gen):
+            if idx % C.POLY_MAX_LIMIT == 0:
+                self.log_api_call_time()
+            if self.free and idx % C.POLY_MAX_LIMIT == C.POLY_MAX_LIMIT - 1:
+                sleep(C.POLY_FREE_DELAY)
+            results.append(apply(item))
+        return results
+
+    def get_dividends(
+        self, symbol: str = "", timeframe: str = "max", **kwargs: Any
+    ) -> pd.DataFrame:
+        """Fetch dividend data from Polygon API.
+
+        Args:
+            symbol: The stock symbol.
+            timeframe: Time range for data (default: "max").
+            **kwargs: Additional arguments.
+
+        Returns:
+            DataFrame with dividend history.
+        """
+
+        def _get_dividends(symbol: str, timeframe: str = "max") -> pd.DataFrame:
+            self.obey_free_limit(C.POLY_FREE_DELAY)
+            try:
+                start, _ = self.traveller.convert_dates(timeframe)
+                response = self.paginate(
+                    self.client.list_dividends(
+                        symbol,
+                        ex_dividend_date_gte=start,
+                        order="desc",
+                        sort="ex_dividend_date",
+                        limit=C.POLY_MAX_LIMIT,
+                    ),
+                    lambda div: {
+                        "exDate": div.ex_dividend_date,
+                        "paymentDate": div.pay_date,
+                        "declaredDate": div.declaration_date,
+                        "amount": div.cash_amount,
+                    },
+                )
+            finally:
+                self.log_api_call_time()
+            raw = pd.DataFrame(response)
+            df = self.standardize_dividends(symbol, raw)
+            return self.reader.data_in_timeframe(df, C.EX, timeframe)
+
+        return self.try_again(
+            func=_get_dividends, symbol=symbol, timeframe=timeframe, **kwargs
+        )
+
+    def get_splits(
+        self, symbol: str = "", timeframe: str = "max", **kwargs: Any
+    ) -> pd.DataFrame:
+        """Fetch split data from Polygon API.
+
+        Args:
+            symbol: The stock symbol.
+            timeframe: Time range for data (default: "max").
+            **kwargs: Additional arguments.
+
+        Returns:
+            DataFrame with split history.
+        """
+
+        def _get_splits(symbol: str, timeframe: str = "max") -> pd.DataFrame:
+            self.obey_free_limit(C.POLY_FREE_DELAY)
+            try:
+                start, _ = self.traveller.convert_dates(timeframe)
+                response = self.paginate(
+                    self.client.list_splits(
+                        symbol,
+                        execution_date_gte=start,
+                        order="desc",
+                        sort="execution_date",
+                        limit=C.POLY_MAX_LIMIT,
+                    ),
+                    lambda split: {
+                        "exDate": split.execution_date,
+                        "ratio": split.split_from / split.split_to,
+                    },
+                )
+            finally:
+                self.log_api_call_time()
+            raw = pd.DataFrame(response)
+            df = self.standardize_splits(symbol, raw)
+            return self.reader.data_in_timeframe(df, C.EX, timeframe)
+
+        return self.try_again(
+            func=_get_splits, symbol=symbol, timeframe=timeframe, **kwargs
+        )
+
+    def get_ohlc(
+        self, symbol: str = "", timeframe: str = "max", **kwargs: Any
+    ) -> pd.DataFrame:
+        """Fetch OHLC data from Polygon API.
+
+        Args:
+            symbol: The stock/crypto symbol.
+            timeframe: Time range for data (default: "max").
+            **kwargs: Additional arguments.
+
+        Returns:
+            DataFrame with OHLC price history.
+        """
+
+        def _get_ohlc(symbol: str, timeframe: str = "max") -> pd.DataFrame:
+            is_crypto = symbol.find("X%3A") == 0
+            formatted_start, formatted_end = self.traveller.convert_dates(timeframe)
+            self.obey_free_limit(C.POLY_FREE_DELAY)
+            try:
+                response = self.client.get_aggs(
+                    symbol,
+                    1,
+                    "day",
+                    from_=formatted_start,
+                    to=formatted_end,
+                    adjusted=True,
+                    limit=C.POLY_MAX_AGGS_LIMIT,
+                )
+            finally:
+                self.log_api_call_time()
+
+            raw = [vars(item) for item in response]
+            columns = {"timestamp": "date", "vwap": "average", "transactions": "trades"}
+            df = pd.DataFrame(raw).rename(columns=columns)
+            days = pd.to_datetime(df["date"], unit="ms")
+            if not is_crypto:
+                # A trading day ends at 20:00 in New York. Since 2026-12-07 its bar
+                # starts at 21:00 the evening before, and at midnight until then.
+                days = days.dt.tz_localize("UTC").dt.tz_convert(C.TZ)
+                days = days.dt.tz_localize(None) + pd.Timedelta(hours=4)
+            # A stored day has no time, so a bar with one would not replace it.
+            days = days.dt.normalize()
+            if not is_crypto:
+                # The window's last evening starts the next bar, which is unfinished.
+                done = (days <= pd.Timestamp(formatted_end)).to_numpy()
+                df, days = df[done], days[done]
+            df["date"] = days
+            df = self.standardize_ohlc(symbol, df)
+            if not is_crypto:
+                df = self._drop_unreturned(df, days)
+            return self.reader.data_in_timeframe(df, C.TIME, timeframe)
+
+        return self.try_again(
+            func=_get_ohlc, symbol=symbol, timeframe=timeframe, **kwargs
+        )
+
+    def get_intraday(
+        self,
+        symbol: str = "",
+        min: int = 1,  # noqa: A002
+        timeframe: str = "max",
+        extra_hrs: bool = False,
+        **kwargs: Any,
+    ) -> Generator[pd.DataFrame, None, None]:
+        """Fetch intraday data from Polygon API.
+
+        Args:
+            symbol: The stock/crypto symbol.
+            min: Minute interval for data (default: 1).
+            timeframe: Time range for data (default: "max").
+            extra_hrs: Include extended hours data (default: False).
+            **kwargs: Options for try_again, which requests each date.
+
+        Returns:
+            Generator yielding DataFrames with intraday OHLC data. It raises
+            when a date still fails after its retries.
+        """
+
+        def _get_aggs(date: str) -> Any:
+            self.obey_free_limit(C.POLY_FREE_DELAY)
+            try:
+                return self.client.get_aggs(
+                    symbol,
+                    min,
+                    "minute",
+                    from_=date,
+                    to=date,
+                    adjusted=True,
+                    limit=C.POLY_MAX_AGGS_LIMIT,
+                )
+            finally:
+                self.log_api_call_time()
+
+        def _get_intraday() -> Generator[pd.DataFrame, None, None]:
+            is_crypto = symbol.find("X%3A") == 0
+            dates = self.traveller.dates_in_range(timeframe)
+            if dates == []:
+                raise Exception(f"No dates in timeframe: {timeframe}.")
+
+            for date in dates:
+                # Retry here. Calling _get_intraday only builds the generator,
+                # so a retry around it would never see a failed request.
+                response = self.try_again(func=_get_aggs, date=date, **kwargs)
+                # get_aggs returns [] for a day without bars, such as a holiday
+                if not response:
+                    continue
+
+                raw = [vars(item) for item in response]
+                columns = {
+                    "timestamp": "date",
+                    "vwap": "average",
+                    "transactions": "trades",
+                }
+                df = pd.DataFrame(raw).rename(columns=columns)
+                if is_crypto:
+                    df["date"] = pd.to_datetime(df["date"], unit="ms")
+                else:
+                    df["date"] = (
+                        pd.to_datetime(df["date"], unit="ms")
+                        .dt.tz_localize("UTC")
+                        .dt.tz_convert(C.TZ)
+                        .dt.tz_localize(None)
+                    )
+                filename = self.finder.get_intraday_path(symbol, date, self.provider)
+                df = self.standardize_ohlc(symbol, df, filename)
+                df = df[df[C.TIME].dt.strftime(C.DATE_FMT) == date]
+                yield df
+
+        return _get_intraday()

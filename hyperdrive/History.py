@@ -338,6 +338,79 @@ class Historian:
             full_pca,
         )
 
+    def undersample(
+        self, X: np.ndarray, y: np.ndarray, n: int = 2
+    ) -> tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        StandardScaler,
+        PCA,
+        StandardScaler,
+        PCA,
+    ]:
+        """Undersample majority class and preprocess data.
+
+        Args:
+            X: Feature matrix.
+            y: Target labels.
+            n: Number of PCA components.
+
+        Returns:
+            Tuple of processed data and fitted transformers.
+        """
+        df = pd.DataFrame(X)
+        df["y"] = y
+        df = df.dropna()
+        y = df["y"].to_numpy()
+        X = df.drop("y", axis=1).to_numpy()
+        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2)
+
+        train_true = 0
+        train_false = 0
+        X_train_new = []
+        y_train_new = []
+        train_num = len(y_train) - sum(y_train)
+        # use arr[mask]all[:num] instead to get
+        for idx, signal in enumerate(y_train):
+            if signal and train_true < train_num:
+                train_true += 1
+            elif not signal and train_false < train_num:
+                train_false += 1
+            else:
+                continue
+            X_train_new.append(X_train[idx])
+            y_train_new.append(y_train[idx])
+        X_train = np.array(X_train_new)
+        y_train = np.array(y_train_new)
+
+        X_train, X_test, scaler = cast(
+            tuple[np.ndarray, np.ndarray, StandardScaler],
+            self.standardize(X_train, X_test),
+        )
+        X_train, X_test, pca = cast(
+            tuple[np.ndarray, np.ndarray, PCA],
+            self.pca(X_train, n, X_test),
+        )
+        X, full_scaler = cast(tuple[np.ndarray, StandardScaler], self.standardize(X))
+        X, full_pca = cast(tuple[np.ndarray, PCA], self.pca(X, n))
+
+        return (
+            X_train,
+            X_test,
+            y_train,
+            y_test,
+            X,
+            y,
+            scaler,
+            pca,
+            full_scaler,
+            full_pca,
+        )
+
     def standardize(
         self, X_train: np.ndarray, X_test: np.ndarray | None = None
     ) -> (

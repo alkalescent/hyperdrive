@@ -3,7 +3,7 @@
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import boto3
@@ -144,6 +144,17 @@ class Store:
             # dropped. Executor.map is lazy where Pool.map was eager.
             list(executor.map(self.upload_file, paths))
 
+    def delete_objects(self, keys: list[str]) -> None:
+        """Delete multiple objects from S3.
+
+        Args:
+            keys: List of S3 keys to delete.
+        """
+        if keys:
+            objects = [{"Key": key.replace("\\", "/")} for key in keys]
+            bucket = self.get_bucket()
+            bucket.delete_objects(Delete={"Objects": objects})
+
     def get_keys(self, filter: str = "") -> list[str]:
         """List all keys in the bucket matching a prefix.
 
@@ -225,6 +236,31 @@ class Store:
             # Consume the iterator so a failed download raises.
             list(executor.map(self.download_file, keys))
 
+    def copy_object(self, src: str, dst: str) -> None:
+        """Copy an object within S3.
+
+        Args:
+            src: Source S3 key.
+            dst: Destination S3 key.
+        """
+        src = src.replace("\\", "/")
+        dst = dst.replace("\\", "/")
+        bucket = self.get_bucket()
+        copy_source = {"Bucket": self.bucket_name, "Key": src}
+        bucket.copy(copy_source, dst)
+
+    def rename_key(self, old_key: str, new_key: str) -> None:
+        """Rename an S3 object by copying and deleting.
+
+        Args:
+            old_key: Current S3 key.
+            new_key: New S3 key.
+        """
+        old_key = old_key.replace("\\", "/")
+        new_key = new_key.replace("\\", "/")
+        self.copy_object(old_key, new_key)
+        self.delete_objects([old_key])
+
     def last_modified(self, key: str) -> datetime:
         """Get the last modified time of an S3 object.
 
@@ -238,3 +274,17 @@ class Store:
         bucket = self.get_bucket()
         obj = bucket.Object(key)
         return obj.last_modified  # S3 returns timezone-aware UTC datetime
+
+    def modified_delta(self, key: str) -> timedelta:
+        """Get time since an S3 object was last modified.
+
+        Args:
+            key: S3 key to check.
+
+        Returns:
+            Time elapsed since last modification.
+        """
+        key = key.replace("\\", "/")
+        then = self.last_modified(key)
+        now = datetime.now(UTC)
+        return now - then

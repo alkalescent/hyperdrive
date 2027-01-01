@@ -197,7 +197,7 @@ def test_ohlc_worker_replaces_coin_prices_stored_a_day_early(
 
     with (
         patch("hyperdrive.FileOps.Store") as store,
-        patch("hyperdrive.DataSource.requests.get", side_effect=request_bars),
+        patch("hyperdrive.sources.AlpacaData.requests.get", side_effect=request_bars),
     ):
         store.return_value.download_file.side_effect = download
         store.return_value.finder = C.PathFinder()
@@ -250,7 +250,7 @@ def test_ohlc_worker_rescales_stock_history_after_a_split(
     counter = Counter()
     with (
         patch("hyperdrive.FileOps.Store") as store,
-        patch("hyperdrive.DataSource.requests.get", side_effect=request_bars),
+        patch("hyperdrive.sources.AlpacaData.requests.get", side_effect=request_bars),
     ):
         store.return_value.download_file.side_effect = download
         store.return_value.finder = C.PathFinder()
@@ -312,7 +312,7 @@ def test_ohlc_worker_repairs_polygon_history(
     counter = Counter()
     with (
         patch("hyperdrive.FileOps.Store") as store,
-        patch("hyperdrive.DataSource.RESTClient") as client,
+        patch("hyperdrive.sources.Polygon.RESTClient") as client,
     ):
         store.return_value.download_file.side_effect = download
         store.return_value.finder = C.PathFinder()
@@ -370,7 +370,7 @@ def test_ohlc_worker_counts_an_empty_fetch_as_failed(
     response.json.return_value = {"bars": {}, "next_page_token": None}
     counter = Counter()
 
-    with patch("hyperdrive.DataSource.requests.get", return_value=response):
+    with patch("hyperdrive.sources.AlpacaData.requests.get", return_value=response):
         module._update_symbol(alpaca, "AAPL", "AAPL", 1, 1, counter)
 
     result = capsys.readouterr().out.splitlines()[-1]

@@ -77,3 +77,12 @@ class Flow:
 
         buffer = timedelta(minutes=buffer_min)
         return now < start_time + duration + buffer and now > start_time - buffer
+
+    def is_any_workflow_running(self) -> bool:
+        """Check if any data collection workflow is currently running.
+
+        Returns:
+            True if any workflow (ohlc, intraday, dividends, splits) is running.
+        """
+        workflows = ["ohlc", "intraday", "dividends", "splits"]
+        return any(self.is_workflow_running(workflow) for workflow in workflows)

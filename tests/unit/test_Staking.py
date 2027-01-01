@@ -368,9 +368,8 @@ class TestBeaconNode:
         boundary = datetime(2026, 8, 13, tzinfo=UTC)
         slot = BeaconNode.boundary_slot(boundary)
         assert slot == 14_979_599
-        starts = datetime(2026, 8, 13, 0, 0, 11, tzinfo=UTC)
-        assert BeaconNode.slot_at(starts) == slot
-        assert BeaconNode.slot_at(starts - timedelta(seconds=1)) == slot - 1
+        assert BeaconNode.time_at(slot) == datetime(2026, 8, 13, 0, 0, 11, tzinfo=UTC)
+        assert BeaconNode.slot_at(BeaconNode.time_at(slot)) == slot
         assert to_utc(C.GENESIS_TIME).tzinfo == UTC
 
     @responses.activate

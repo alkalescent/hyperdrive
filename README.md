@@ -10,13 +10,13 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Downloads](https://static.pepy.tech/personalized-badge/hyperdrive?period=total&units=international_system&left_color=red&right_color=red&left_text=downloads)](https://pepy.tech/project/hyperdrive)
 
-**_hyperdrive_** is an algorithmic trading library that powers quant research firm [<img src="https://raw.githubusercontent.com/alkalescent/hyperdrive/master/img/logo.png" width="16" /> **Algotrade.io**](https://algotrade.io).
+**_hyperdrive_** is an algorithmic trading library that powers quant research firm [<img src="https://algotrade.io/assets/logo-small.svg" width="16" /> **Algotrade.io**](https://algotrade.io).
 
 Unlike other backtesting libraries, _`hyperdrive`_ specializes in data collection and quantitative research.
 
 ## ✨ Features
 
-- **Data Collection**: Aggregate market data from Polygon, Alpaca, and BLS
+- **Data Collection**: Aggregate market data from Polygon, Alpaca, BLS, Bitview, and Bitcoin's block headers
 - **Cloud Storage**: Seamless S3 integration for historical data
 - **Backtesting**: Strategy testing with [vectorbt](https://vectorbt.dev/)
 - **AI/ML**: Machine learning predictions with AutoGluon
@@ -260,7 +260,8 @@ It prints Binance's answer, with the order's ID, status, and fills.
 ```
 hyperdrive/
 ├── hyperdrive/              # Core package
-│   ├── DataSource.py       # Market data providers (Polygon, Alpaca, BLS)
+│   ├── DataSource.py       # Market data: the shared class and every provider
+│   ├── sources/            # One module per provider (Polygon, Alpaca, BLS, Bitcoin, Bitview)
 │   ├── Exchange.py         # Trading integrations (Binance, Alpaca, Kraken)
 │   ├── History.py          # Backtesting with vectorbt
 │   ├── Precognition.py     # ML predictions with AutoGluon
@@ -287,6 +288,8 @@ flowchart LR
         Polygon[Polygon API]
         ALPC[Alpaca Data]
         BLS[BLS API]
+        Bitview[Bitview API]
+        BTC[Bitcoin Network]
     end
     
     subgraph Core["🔧 hyperdrive"]
@@ -311,6 +314,8 @@ flowchart LR
     Polygon --> DS
     ALPC --> DS
     BLS --> DS
+    Bitview --> DS
+    BTC --> DS
     DS --> S3
     S3 --> Hist
     Hist --> ML
@@ -330,7 +335,7 @@ Run the unit tests:
 make test
 ```
 
-Run with coverage reporting (requires 95% coverage, set in `pyproject.toml`):
+Run with coverage reporting (requires 90% coverage, set in `pyproject.toml`):
 
 ```bash
 make cov
@@ -356,7 +361,7 @@ make smoke
 
 ## 📊 Data Collection
 
-Use the scripts provided in the [`scripts/`](https://github.com/alkalescent/hyperdrive/tree/master/scripts) directory as a reference since they are actually used in production daily.
+The scripts in the [`scripts/`](https://github.com/alkalescent/hyperdrive/tree/master/scripts) directory show how the data classes are used. These workflows run them, daily or monthly. The scripts that no workflow names, such as `update_hist_*.py` for longer histories, are started by hand.
 
 Available data collection workflows:
 
@@ -364,12 +369,15 @@ Available data collection workflows:
 - [![Intraday](https://github.com/alkalescent/hyperdrive/workflows/Intraday/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AIntraday) (from Polygon)
 - [![Dividends](https://github.com/alkalescent/hyperdrive/workflows/Dividends/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3ADividends) (from Polygon)
 - [![Splits](https://github.com/alkalescent/hyperdrive/workflows/Splits/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3ASplits) (from Polygon)
+- [![Indicators](https://github.com/alkalescent/hyperdrive/workflows/Indicators/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AIndicators) (from Bitcoin's block headers and Bitview)
+- [![Indices](https://github.com/alkalescent/hyperdrive/workflows/Indices/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AIndices) (from Nasdaq and Wikipedia)
 <!-- Off since 2026-12-31 (.github/workflows/unrate.yml): [![Unemployment](https://github.com/alkalescent/hyperdrive/workflows/Unemployment/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AUnemployment) (from Bureau of Labor Statistics) -->
 
 ## 📄 License
 
 MIT License. See [LICENSE](LICENSE) for details.
 
-The packages that pip installs with it keep their own licenses. One of them asks for more than a notice:
+The packages that pip installs with it keep their own licenses. Two of them ask for more than a notice:
 
 - **vectorbt**: [Apache 2.0 with the Commons Clause](https://github.com/polakowo/vectorbt/blob/master/LICENSE.md), which forbids selling a product or service whose value comes entirely or substantially from it
+- **icosphere**: [LGPL 2.1](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html)

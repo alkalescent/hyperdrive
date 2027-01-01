@@ -47,7 +47,9 @@ write the mapping first and let the rest of the code stay unaware of who supplie
 ### One Subclass Per Vendor
 
 `MarketData` is subclassed by `Indices`, `AlpacaData`, `Polygon`, `LaborStats`, `BitcoinData`, and
-`Bitview`.
+`Bitview`. `MarketData` and `Indices` are in `DataSource.py`, and each other provider has a module in
+`hyperdrive/sources/` with the name of its class. Callers import all of them from
+`hyperdrive.DataSource`, so a new provider also gets a line at the end of that file.
 `CEX` is subclassed by `AlpacaEx`, `Kraken`, and `Binance`. A subclass sets `self.provider` and
 overrides only what genuinely differs. Shared behavior belongs on the base class.
 
@@ -107,17 +109,15 @@ any new batch job rather than letting the first exception decide.
 `scripts/` holds procedural glue and all logic lives in `hyperdrive/`. Most scripts are under 60
 lines. If a script grows a function worth testing, that function belongs in a module.
 
-### Schedule Awareness
-
-`Flow.get_workflow_start_time` parses the cron expression out of `.github/workflows/{name}.yml` and
-`is_workflow_running` estimates a run's duration from symbol count times `POLY_FREE_DELAY`. The code
-reads its own schedule so scheduled jobs do not contend for the same rate limit. Keep that link
-intact when adding or retiming a workflow.
-
 ### Test Layout
 
-One test file per module, an exact 1:1 mapping. A new module arrives with its test file in the same
-change.
+One test file per module, named after it. A new module arrives with its test file in the same change.
+
+- `tests/unit/sources/` tests `DataSource.py` and the providers of `hyperdrive/sources/`, with their
+  mocked clients in its `conftest.py`. Data that several files use is in `tests/market_samples.py`.
+- `tests/unit/test_AlpacaEx.py` tests `AlpacaEx`, and `test_Exchange.py` the rest of `Exchange.py`.
+- A mock replaces a name in the module that uses it, as in `hyperdrive.sources.Polygon.RESTClient`.
+  `try_again` and `obey_free_limit` wait with `hyperdrive.DataSource.sleep` for every provider.
 
 ### Raising The Bar Incrementally
 
@@ -151,10 +151,16 @@ the number.
 
 ## Pruning
 
-Once a month, look for functions that no module, script, or workflow here and no project that installs
-the package uses. Remove them with the tests that only hold them, and name them in the pull request. A
-workflow that is switched off with a note on when it returns stays. Git and the release notes keep the
-history, so `AGENTS.md` and `README.md` describe only the current state.
+Code a person wrote stays, also when nothing here calls it: the reference implementations in
+`hyperdrive/Calculus.py`, the file operations in `hyperdrive/Storage.py` and `hyperdrive/FileOps.py`,
+and the scripts in `scripts/` and `util/` are used from outside this repository. Everything in
+`3e8569a8c` (2026-08-24), the last commit before agents worked here, counts as written by a person.
+When such a function has to change, keep its name and what it returns.
+
+Once a month, look for functions an agent added later that no module, script, or workflow uses. Remove
+them with the tests that only hold them, and name them in the pull request. A workflow that is switched
+off with a note on when it returns stays. Git and the release notes keep the history, so `AGENTS.md`
+and `README.md` describe only the current state.
 
 ## Order Code Changes
 
@@ -195,6 +201,9 @@ One workflow per data domain, each with its own cron and a comment translating U
   # 11am EST every day (for crypto)
 ```
 
+Dividends, splits, OHLC and intraday share the rate limit of one Polygon key. Each planned start comes
+after the time limit of the one before it, and no code checks this. Keep the gaps when you retime one.
+
 Each job declares only the secrets its script actually needs, which keeps blast radius small. Follow
 that when adding a workflow instead of copying a full secret block.
 
@@ -206,6 +215,7 @@ and `🧼 chore(lint): improvements 🧼 (#263)`.
 ## Project Structure
 
 - `hyperdrive/`: core library modules (Exchange, DataSource, FileOps, Storage, Calculus, Precognition, TimeMachine, etc.)
+- `hyperdrive/sources/`: one module per provider of market data
 - `tests/unit/`: pytest unit tests (mocked S3 via moto, mocked APIs via responses)
 - `tests/integration/`: integration tests (require real API credentials, marked `@pytest.mark.integration`)
 - `tests/smoke.py`: smoke tests for import validation
