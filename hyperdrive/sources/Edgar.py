@@ -30,6 +30,12 @@ MENTION = re.compile(
     r"[^.;:]*\b(?:this|our)\s+(?:annual\s+|quarterly\s+)?(?:report|form)",
     re.IGNORECASE,
 )
+# The documents in the file of a whole submission, and the press releases among them
+DOCUMENTS = re.compile(r"<DOCUMENT>(.*?)</DOCUMENT>", re.DOTALL)
+RELEASE = re.compile(
+    r"\s*<TYPE>(EX-99(?:\.\w+)*)\s*?\n.*?<TEXT>(.*)</TEXT>", re.DOTALL | re.IGNORECASE
+)
+CODED_FILE = re.compile(r"\s*(?:<PDF>|begin \d)")  # a file written as letters
 SIGNATURES = re.compile(r"signatures?\W*", re.IGNORECASE)
 TITLES = {
     C.RISKS: re.compile(r"risk\s+factors", re.IGNORECASE),
@@ -152,8 +158,11 @@ class Edgar(MarketData):
             forms: Kinds of filing (default: 10-K and 10-Q).
 
         Returns:
-            DataFrame with [TIME, CIK, FORM, PERIOD, ACCESSION, DOCUMENT] columns
-            from old to new. PERIOD is the last day that the filing reports on.
+            DataFrame with [TIME, CIK, FORM, PERIOD, ACCESSION, DOCUMENT, ITEMS,
+            ACCEPTED] columns from old to new. PERIOD is the last day that the filing
+            reports on. ITEMS says what an 8-K is about, as in "2.02,9.01". ACCEPTED
+            is when the SEC took the filing, in UTC. Old filings have only a day, and
+            count from its end in New York.
         """
         cik = self.get_cik(symbol)
         start = str(self.traveller.convert_dates(timeframe)[0])
@@ -170,6 +179,8 @@ class Edgar(MarketData):
             "reportDate": C.PERIOD,
             "accessionNumber": C.ACCESSION,
             "primaryDocument": C.DOCUMENT,
+            "items": C.ITEMS,
+            "acceptanceDateTime": C.ACCEPTED,
         }
         df = pd.concat([pd.DataFrame(page)[list(mapping)] for page in pages])
         df = df.rename(columns=mapping)
@@ -178,6 +189,11 @@ class Edgar(MarketData):
         df = df.sort_values([C.TIME, C.PERIOD, C.ACCESSION], ignore_index=True)
         for column in (C.TIME, C.PERIOD):
             df[column] = pd.to_datetime(df[column])
+        accepted = pd.to_datetime(df[C.ACCEPTED], utc=True).dt.tz_convert(C.TZ)
+        known = accepted.where(
+            accepted != accepted.dt.normalize(), accepted + pd.DateOffset(days=1)
+        )
+        df[C.ACCEPTED] = known.dt.tz_convert("UTC").dt.tz_localize(None)
         return df
 
     def get_filing_text(self, cik: int, accession: str, document: str = "") -> str:
@@ -195,12 +211,68 @@ class Edgar(MarketData):
         folder = f"{self.archive}/Archives/edgar/data/{cik}"
         if document:
             folder = f"{folder}/{accession.replace('-', '')}"
-        content = self.fetch(f"{folder}/{document or f'{accession}.txt'}").content
-        try:
-            markup = content.decode("utf-8")
-        except UnicodeDecodeError:
-            markup = content.decode("cp1252", errors="replace")
+        markup = self._get_markup(f"{folder}/{document or f'{accession}.txt'}")
         return self.get_plain_text(markup)
+
+    def _get_markup(self, url: str) -> str:
+        """Fetch a page and decode it."""
+        content = self.fetch(url).content
+        try:
+            return content.decode("utf-8")
+        except UnicodeDecodeError:
+            return content.decode("cp1252", errors="replace")
+
+    def get_filing_releases(self, cik: int, accession: str) -> list[tuple[str, str]]:
+        """Fetch the press releases attached to a filing, with one request.
+
+        Args:
+            cik: The company's CIK.
+            accession: The filing's accession number.
+
+        Returns:
+            The name, such as EX-99.1, and the text of each exhibit 99, in the order
+            of the filing. Exhibits that are no text, such as a PDF copy, are left out.
+        """
+        url = f"{self.archive}/Archives/edgar/data/{cik}/{accession}.txt"
+        releases = []
+        for document in DOCUMENTS.findall(self._get_markup(url)):
+            release = RELEASE.match(document)
+            if release and not CODED_FILE.match(release[2]):
+                releases.append((release[1].upper(), self.get_plain_text(release[2])))
+        return releases
+
+    def get_releases(
+        self, symbol: str, timeframe: str = "max", item: str = ""
+    ) -> pd.DataFrame:
+        """Fetch a company's press releases from its 8-K filings.
+
+        Each filing takes one request, for the file of the whole submission, which can
+        be a few MB.
+
+        Args:
+            symbol: Stock symbol, or the CIK, which delisted companies need.
+            timeframe: Time range for data (default: "max").
+            item: Keep filings on this item only, such as "2.02" for earnings, which
+                has that number since August 2004 (default: every filing).
+
+        Returns:
+            DataFrame from old to new with [TIME, CIK, FORM, PERIOD, ACCESSION,
+            ITEMS, EXHIBIT, TEXT] columns and a row for each exhibit 99. TIME is the
+            ACCEPTED of get_filings, in UTC.
+        """
+        df = self.get_filings(symbol, timeframe, ["8-K"])
+        df[C.TIME] = df[C.ACCEPTED]
+        rows = [
+            {**filing, C.EXHIBIT: exhibit, C.TEXT: text}
+            for filing in df.to_dict("records")
+            if not item or item in filing[C.ITEMS].split(",")
+            for exhibit, text in self.get_filing_releases(
+                filing[C.CIK], filing[C.ACCESSION]
+            )
+        ]
+        columns = [C.TIME, C.CIK, C.FORM, C.PERIOD, C.ACCESSION, C.ITEMS, C.EXHIBIT]
+        releases = pd.DataFrame(rows, columns=pd.Index([*columns, C.TEXT]))
+        return releases.sort_values(C.TIME, kind="stable", ignore_index=True)
 
     def get_filing_texts(
         self,
