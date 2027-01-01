@@ -98,4 +98,4 @@ jobs:
   #         S3_BUCKET: ${{ secrets.S3_BUCKET }}
   #         EDGAR_IDENTITY: ${{ secrets.EDGAR_IDENTITY }}
   #         SINCE: ${{ inputs.since }}
-  #       run: uv run --frozen --no-dev python scripts/update_news.py sec "$SINCE"
+  #       run: uv run --frozen --no-dev python scripts/update_news.py sec-all "$SINCE"
