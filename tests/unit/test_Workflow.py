@@ -3,16 +3,19 @@
 import os
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
 import yaml
+from smoke import EXTRA_MODULES
 
 from hyperdrive.TimeMachine import TimeTraveller
 from hyperdrive.Workflow import Flow
@@ -231,6 +234,54 @@ def test_a_model_job_names_every_extra() -> None:
     runs = re.findall(r"uv run ([^']*)python (?:encrypted/|scripts/visualize)", text)
     assert len(runs) == 8
     assert all("--all-extras" in options for options in runs)
+
+
+LIGHT = [
+    (f"{workflow}/{name}", job["steps"], match[1].strip('"').split())
+    for workflow, content in WORKFLOWS.items()
+    for name, job in content["jobs"].items()
+    for step in job.get("steps", [])
+    if (match := re.fullmatch(r"make ci EXTRAS=(.*)", step.get("run", "")))
+]
+
+
+@pytest.mark.parametrize(
+    ("steps", "extras"), [job[1:] for job in LIGHT], ids=[job[0] for job in LIGHT]
+)
+def test_a_light_job_installs_the_extras_of_its_script(
+    steps: list[dict[str, Any]], extras: list[str]
+) -> None:
+    """Without one, the job would stop at its import on the next scheduled run."""
+    runs = " ".join(step.get("run", "") for step in steps if "uv run" in str(step))
+    (script,) = re.findall(r"python (\S+)", runs)
+    text = Path(script).read_text(encoding="utf-8")
+    modules = re.findall(r"^ *from hyperdrive\.(\w+) import", text, re.MULTILINE)
+    assert modules
+    assert set(extras) == {
+        EXTRA_MODULES[name] for name in modules if name in EXTRA_MODULES
+    }
+
+
+@pytest.mark.skipif(not shutil.which("make"), reason="make is not installed")
+@pytest.mark.parametrize(
+    ("argument", "options"),
+    [
+        (None, ["--all-extras"]),
+        ("EXTRAS=", []),
+        ("EXTRAS=trade backtest", ["--extra", "trade", "--extra", "backtest"]),
+    ],
+)
+def test_make_ci_installs_the_named_extras(
+    argument: str | None, options: list[str]
+) -> None:
+    """Every extra is the default, which the jobs with a model rely on."""
+    command = ["make", "-n", "ci", *([argument] if argument else [])]
+    # `make cov` runs this test, and would pass its own options on.
+    env = {name: value for name, value in os.environ.items() if "MAKE" not in name}
+    output = subprocess.run(
+        command, check=True, capture_output=True, text=True, env=env
+    )
+    assert output.stdout.split() == ["uv", "sync", "--frozen", *options, "--no-dev"]
 
 
 def test_no_switch_turns_on_another() -> None:

@@ -115,8 +115,11 @@ library for anything else belongs to an extra, and its import goes inside `with 
 the top of the module that is about the library (`History.py` for vectorbt), and inside the function
 everywhere else. `tests/unit/test_Imports.py` fails when another module loads one.
 
-`make ci` installs every extra. A workflow step that trains or loads the model names `--all-extras`
-again in its `uv run`, since Ray installs its workers' environments with the options of that command.
+`make ci` installs every extra, 4.8 GB on Linux. A job whose script needs fewer names them:
+`make ci EXTRAS="trade backtest"`, or `make ci EXTRAS=` for none. `tests/unit/test_Workflow.py`
+compares the names with the script's imports. A workflow step that trains or loads the model names
+`--all-extras` again in its `uv run`, since Ray installs its workers' environments with the options
+of that command.
 
 ### Thin Scripts
 

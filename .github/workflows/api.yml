@@ -30,7 +30,7 @@ jobs:
         uses: ./.github/actions/setup
 
       - name: Install dependencies
-        run: make ci
+        run: make ci EXTRAS="trade backtest"
 
       - name: Update API
         env:
