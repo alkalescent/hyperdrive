@@ -204,8 +204,9 @@ One workflow per data domain, each with its own cron and a comment translating U
   # 11am EST every day (for crypto)
 ```
 
-Dividends, splits, OHLC and intraday share the rate limit of one Polygon key. Each planned start comes
-after the time limit of the one before it, and no code checks this. Keep the gaps when you retime one.
+Dividends, splits, OHLC, intraday and news share the rate limit of one Polygon key. Each planned start
+comes after the time limit of the one before it, and a test in `test_Workflow.py` checks this. Keep the
+gaps when you retime one.
 
 Each job declares only the secrets its script actually needs, which keeps blast radius small. Follow
 that when adding a workflow instead of copying a full secret block.
