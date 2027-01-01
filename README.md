@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Downloads](https://static.pepy.tech/personalized-badge/hyperdrive?period=total&units=international_system&left_color=red&right_color=red&left_text=downloads)](https://pepy.tech/project/hyperdrive)
 
-**_hyperdrive_** is an algorithmic trading library that powers quant research firm [<img src="https://raw.githubusercontent.com/alkalescent/hyperdrive/master/img/logo.png" width="16" /> **Algotrade.io**](https://algotrade.io).
+**_hyperdrive_** is an algorithmic trading library that powers quant research firm [<img src="https://algotrade.io/assets/logo-small.svg" width="16" /> **Algotrade.io**](https://algotrade.io).
 
 Unlike other backtesting libraries, _`hyperdrive`_ specializes in data collection and quantitative research.
 
