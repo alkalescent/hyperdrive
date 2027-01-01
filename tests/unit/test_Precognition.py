@@ -39,7 +39,6 @@ def mock_file_ops(mock_env_vars: None) -> Generator[dict[str, MagicMock], None, 
 
         # Configure reader
         reader.load_csv.return_value = pd.DataFrame()
-        reader.check_file_exists.return_value = True
         reader.load_json.return_value = {
             "features": ["f1", "f2", "f3", "f4", "f5"],
             "num_pca": 2,
@@ -57,7 +56,6 @@ def mock_file_ops(mock_env_vars: None) -> Generator[dict[str, MagicMock], None, 
 
         # Configure writer
         writer.save_pickle = MagicMock(return_value=True)
-        writer.remove_files = MagicMock()
         writer.store = store
 
         MockReader.return_value = reader

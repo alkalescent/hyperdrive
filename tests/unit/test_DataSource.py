@@ -6,7 +6,7 @@ testing.
 """
 
 from collections.abc import Callable, Generator
-from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
@@ -224,14 +224,12 @@ def mock_file_ops(mock_env_vars: None) -> Generator[dict[str, MagicMock], None, 
 
         # Configure reader
         reader.load_csv.return_value = SAMPLE_OHLC.copy()
-        reader.check_file_exists.return_value = True
         reader.store = store
         reader.data_in_timeframe.side_effect = lambda df, col, tf: df
         # Return the input df unchanged for update_df
         reader.update_df.side_effect = lambda f, df, *args, **kwargs: df
 
         # Configure store
-        store.modified_delta.return_value = timedelta(seconds=30)
         store.key_exists.return_value = True
 
         # Configure writer

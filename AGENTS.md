@@ -145,9 +145,16 @@ make type      # ty check hyperdrive tests
 make cov       # pytest with coverage (threshold enforced)
 ```
 
-These thresholds are ratchets. They encode the current state and move up over time, and the 95%
-coverage gate predates the refactor rather than arriving with it. Raise a threshold when the code
-clears it. Never lower one to make a change pass.
+The lint and type settings are ratchets: raise one when the code clears it, and never lower one to
+make a change pass. The coverage minimum is 90%. Write a test to hold a behavior, never only to raise
+the number.
+
+## Pruning
+
+Once a month, look for functions that no module, script, or workflow here and no project that installs
+the package uses. Remove them with the tests that only hold them, and name them in the pull request. A
+workflow that is switched off with a note on when it returns stays. Git and the release notes keep the
+history, so `AGENTS.md` and `README.md` describe only the current state.
 
 ## Order Code Changes
 

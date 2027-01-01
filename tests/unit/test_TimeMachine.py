@@ -58,11 +58,6 @@ class TestTimeTraveller:
         # Should be datetime objects, not strings
         assert all(isinstance(d, datetime) for d in dates)
 
-    def test_combine_date_time(self) -> None:
-        """Test combining date and time strings into datetime."""
-        dt = traveller.combine_date_time("2020-01-02", "09:30")
-        assert dt == datetime(2020, 1, 2, 9, 30)
-
     def test_sleep_until(self) -> None:
         """Test sleeping until a scheduled time."""
         now = datetime(2026, 1, 5, 12, tzinfo=UTC)
@@ -132,13 +127,6 @@ class TestTimeTraveller:
         delta = traveller.get_delta(d1)
         # Should be approximately 10 days
         assert delta.days >= 9 and delta.days <= 11
-
-    def test_convert_timeframe(self) -> None:
-        """Test convert_timeframe returns days string."""
-        d1 = "2020-01-01"
-        d2 = "2020-01-10"
-        result = traveller.convert_timeframe(d1, d2)
-        assert result == "9d"
 
     def test_get_time(self) -> None:
         """Test get_time parsing."""

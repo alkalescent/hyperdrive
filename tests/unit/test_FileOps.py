@@ -422,39 +422,6 @@ class TestFileWriter:
         assert path.read_bytes() == pl.from_pandas(frame).write_csv().encode()
         writer.store.upload_file.assert_called_once_with(str(path))
 
-    def test_remove_files(self, writer: FileWriter, tmp_path: Path) -> None:
-        """Test removing files."""
-        mock_delete = MagicMock()
-        writer.store.delete_objects = mock_delete
-
-        # Create test file
-        test_file = tmp_path / "to_remove.txt"
-        test_file.write_text("test")
-        assert test_file.exists()
-
-        # Remove it
-        writer.remove_files([str(test_file)])
-
-        assert not test_file.exists()
-        mock_delete.assert_called_once()
-
-    def test_rename_file(self, writer: FileWriter, tmp_path: Path) -> None:
-        """Test renaming files."""
-        mock_rename = MagicMock()
-        writer.store.rename_key = mock_rename
-
-        # Create test file
-        src = tmp_path / "source.txt"
-        dst = tmp_path / "dest.txt"
-        src.write_text("test")
-
-        # Rename it
-        writer.rename_file(str(src), str(dst))
-
-        assert not src.exists()
-        assert dst.exists()
-        mock_rename.assert_called_once()
-
 
 class TestFileReader:
     """Unit tests for FileReader class."""
@@ -549,23 +516,6 @@ class TestFileReader:
         writer.save_csv(temp_files["csv2"], test_dataframes["test_df"])
 
         result = reader.check_update(temp_files["csv2"], test_dataframes["big_df"])
-        assert result is True
-
-    def test_check_file_exists_false(self, reader: FileReader) -> None:
-        """Test check_file_exists returns False for non-existent file."""
-        reader.store.key_exists = MagicMock(return_value=False)
-
-        result = reader.check_file_exists("nonexistent.txt")
-        assert result is False
-
-    def test_check_file_exists_true(self, reader: FileReader, tmp_path: Path) -> None:
-        """Test check_file_exists returns True for existing file."""
-        reader.store.key_exists = MagicMock(return_value=True)
-
-        test_file = tmp_path / "exists.txt"
-        test_file.write_text("test")
-
-        result = reader.check_file_exists(str(test_file))
         assert result is True
 
     def test_should_be_updated_new_file(self, reader: FileReader) -> None:

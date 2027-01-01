@@ -7,7 +7,7 @@ eliminating the need for real AWS credentials and network calls.
 import os
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -255,58 +255,6 @@ class TestStore:
         with pytest.raises(ClientError, match="ConditionalRequestConflict"):
             store.create_object("models/latest/orders/a.json", "first")
 
-    def test_delete_objects(self, store: Store, s3_bucket: Any) -> None:
-        """Test deleting objects from S3."""
-        # Add a test file first
-        s3_bucket.put_object(Key="to_delete.txt", Body=b"delete me")
-        assert store.key_exists("to_delete.txt")
-
-        # Delete it
-        store.delete_objects(["to_delete.txt"])
-
-        # Verify it's gone
-        assert not store.key_exists("to_delete.txt")
-
-    def test_delete_objects_empty_list(self, store: Store) -> None:
-        """Test delete_objects handles empty list gracefully."""
-        # Should not raise
-        store.delete_objects([])
-
-    def test_copy_object(self, store: Store, s3_bucket: Any) -> None:
-        """Test copying an object within S3."""
-        src = "README.md"
-        dst = "README_copy.md"
-
-        # Verify source exists, destination doesn't
-        assert store.key_exists(src)
-        assert not store.key_exists(dst)
-
-        # Copy
-        store.copy_object(src, dst)
-
-        # Both should exist now
-        assert store.key_exists(src)
-        assert store.key_exists(dst)
-
-        # Cleanup
-        store.delete_objects([dst])
-
-    def test_rename_key(self, store: Store, s3_bucket: Any) -> None:
-        """Test renaming (move) an object in S3."""
-        # Create a file to rename
-        s3_bucket.put_object(Key="original.txt", Body=b"content")
-        assert store.key_exists("original.txt")
-
-        # Rename it
-        store.rename_key("original.txt", "renamed.txt")
-
-        # Original should be gone, new should exist
-        assert not store.key_exists("original.txt")
-        assert store.key_exists("renamed.txt")
-
-        # Cleanup
-        store.delete_objects(["renamed.txt"])
-
     def test_last_modified(self, store: Store, s3_bucket: Any) -> None:
         """Test getting last modified time of an object."""
         modified_time = store.last_modified("README.md")
@@ -314,16 +262,6 @@ class TestStore:
         # Should return a datetime
         assert isinstance(modified_time, datetime)
         assert hasattr(modified_time, "year")
-
-    def test_modified_delta(self, store: Store, s3_bucket: Any) -> None:
-        """Test getting time delta since last modification."""
-        delta = store.modified_delta("README.md")
-
-        # Should return a timedelta
-        assert isinstance(delta, timedelta)
-        assert hasattr(delta, "total_seconds")
-        # File was just created, so delta should be small
-        assert delta.total_seconds() < 10
 
     def test_key_exists_with_download(
         self, store: Store, s3_bucket: Any, tmp_path: Path

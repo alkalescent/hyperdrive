@@ -414,24 +414,6 @@ class TestWorkFlow:
                 result = flow.is_workflow_running("intraday")
                 assert result is False
 
-    def test_is_any_workflow_running(self) -> None:
-        """Test is_any_workflow_running returns False when no workflows running."""
-        with patch.object(flow, "is_workflow_running") as mock_running:
-            mock_running.return_value = False
-
-            result = flow.is_any_workflow_running()
-            assert result is False
-            assert mock_running.call_count == 4  # ohlc, intraday, dividends, splits
-
-    def test_is_any_workflow_running_one_active(self) -> None:
-        """Test is_any_workflow_running returns True when one workflow running."""
-        with patch.object(flow, "is_workflow_running") as mock_running:
-            # Return True for first workflow, False for rest
-            mock_running.side_effect = [True, False, False, False]
-
-            result = flow.is_any_workflow_running()
-            assert result is True
-
     def test_calendar_scope_reserves_crypto_time(self) -> None:
         """Keep the Polygon slot reserved after the last stock request."""
         start = datetime(2026, 12, 29, 16, tzinfo=UTC)

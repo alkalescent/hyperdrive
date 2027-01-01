@@ -401,11 +401,6 @@ class BeaconNode:
         seconds = _utc_timestamp(when) - C.GENESIS_TIME
         return max(0, -(-seconds // C.SECONDS_PER_SLOT))
 
-    @staticmethod
-    def time_at(slot: int) -> datetime:
-        """Return a slot's scheduled UTC time."""
-        return to_utc(C.GENESIS_TIME + slot * C.SECONDS_PER_SLOT)
-
     def validator(self, slot: int, validator_index: int) -> dict[str, Any]:
         """Read one finalized historical validator state."""
         payload = self._payload(

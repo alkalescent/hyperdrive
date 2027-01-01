@@ -179,17 +179,6 @@ class FileReader:
             new[column] = pd.to_datetime(new[column]).dt.strftime(save_fmt)
         return new
 
-    def check_file_exists(self, filename: str) -> bool:
-        """Check if a file exists both locally and in S3.
-
-        Args:
-            filename: Path to the file.
-
-        Returns:
-            True if the file exists in both locations.
-        """
-        return os.path.exists(filename) and self.store.key_exists(filename)
-
     def data_in_timeframe(
         self, df: pd.DataFrame, col: str, timeframe: str = "max"
     ) -> pd.DataFrame:
@@ -310,26 +299,6 @@ class FileWriter:
         reader.store = self.store
         if reader.check_update(filename, df):
             self.save_csv(filename, df)
-
-    def remove_files(self, filenames: list[str]) -> None:
-        """Remove files locally and from S3.
-
-        Args:
-            filenames: List of file paths to remove.
-        """
-        for file in filenames:
-            os.remove(file)
-        self.store.delete_objects(filenames)
-
-    def rename_file(self, old_name: str, new_name: str) -> None:
-        """Rename a file locally and in S3.
-
-        Args:
-            old_name: Current file path.
-            new_name: New file path.
-        """
-        os.rename(old_name, new_name)
-        self.store.rename_key(old_name, new_name)
 
     def save_pickle(self, filename: str, data: Any) -> bool:
         """Save an object as a pickle file and upload to S3.

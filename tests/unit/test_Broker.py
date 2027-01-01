@@ -138,9 +138,6 @@ def mock_store() -> Generator[dict[str, MagicMock], None, None]:
         reader = MagicMock()
         writer = MagicMock()
 
-        # Mock file existence checks
-        reader.check_file_exists.return_value = True
-
         MockReader.return_value = reader
         MockWriter.return_value = writer
 
