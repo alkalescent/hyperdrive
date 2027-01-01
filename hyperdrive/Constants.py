@@ -106,6 +106,7 @@ DELTA = "Delta"
 VIEWS = "Views"
 FEAR_GREED = "FearGreed"  # from 0, extreme fear, to 100, extreme greed
 SCORE = "Score"
+REVISION = "Revision"
 COUNT = "Count"
 
 # News

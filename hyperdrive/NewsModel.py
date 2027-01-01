@@ -1,11 +1,13 @@
 """An open text model that scores news for the companies it is about."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from functools import partial
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
+from . import Constants as C
 from .Sentiment import Scorer
 
 MODEL = "MoritzLaurer/deberta-v3-base-zeroshot-v2.0-c"
@@ -150,6 +152,25 @@ class NewsModel:
         """
         chances, _ = self.read(texts, companies)
         return chances[:, 0] - chances[:, 1]
+
+    def score_articles(
+        self, articles: pd.DataFrame, names: Mapping[str, str] | None = None
+    ) -> pd.DataFrame:
+        """Score the title of each article for its company.
+
+        Args:
+            articles: Articles with [SYMBOL, TITLE] columns, as from
+                Polygon.get_news, with one row for each article and company.
+            names: Company name of each symbol (default: the symbol itself). A
+                title says "Apple" more often than "AAPL".
+
+        Returns:
+            The articles with a SCORE column, for Analyst.get_score_table.
+        """
+        names = names or {}
+        companies = [names.get(symbol, symbol) for symbol in articles[C.SYMBOL]]
+        scores = self.get_scores(articles[C.TITLE].fillna("").tolist(), companies)
+        return articles.assign(**{C.SCORE: scores})
 
     def get_scorer(self, company: str) -> Scorer:
         """Get the scorer of one company, for Analyst.get_text_score.

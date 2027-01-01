@@ -8,9 +8,11 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
+from hyperdrive import Constants as C
 from hyperdrive.NewsModel import MODEL, REVISION, NewsModel
 from hyperdrive.Sentiment import Analyst
 
@@ -172,6 +174,23 @@ def test_scorer_fits_the_text_score(hub: SimpleNamespace) -> None:
     assert Analyst().get_text_score(text, scorer, words=4) == pytest.approx(
         (4 * 0.7 - 2 * 0) / 6
     )
+
+
+def test_score_articles(hub: SimpleNamespace) -> None:
+    """Test each row is scored for its company, by name where one is known."""
+    articles = pd.DataFrame(
+        {
+            C.SYMBOL: ["ACM", "BLT", "ACM"],
+            C.TITLE: ["Acme wins and BLT loses", "Acme wins and BLT loses", None],
+        },
+        index=[7, 3, 5],
+    )
+
+    scored = NewsModel().score_articles(articles, {"ACM": "Acme"})
+
+    assert scored[C.SCORE].round(6).tolist() == [0.7, -0.7, 0]
+    assert scored.index.tolist() == [7, 3, 5]
+    assert C.SCORE not in articles
 
 
 def test_uneven_and_empty_input(hub: SimpleNamespace) -> None:
