@@ -16,7 +16,7 @@ Unlike other backtesting libraries, _`hyperdrive`_ specializes in data collectio
 
 ## ✨ Features
 
-- **Data Collection**: Aggregate market data from Polygon, Alpaca, and BLS
+- **Data Collection**: Aggregate market data from Polygon, Alpaca, BLS, Bitview, and Bitcoin's block headers
 - **Cloud Storage**: Seamless S3 integration for historical data
 - **Backtesting**: Strategy testing with [vectorbt](https://vectorbt.dev/)
 - **AI/ML**: Machine learning predictions with AutoGluon
@@ -261,7 +261,7 @@ It prints Binance's answer, with the order's ID, status, and fills.
 hyperdrive/
 ├── hyperdrive/              # Core package
 │   ├── DataSource.py       # Market data: the shared class and every provider
-│   ├── sources/            # One module per provider (Polygon, Alpaca, BLS, Bitview)
+│   ├── sources/            # One module per provider (Polygon, Alpaca, BLS, Bitcoin, Bitview)
 │   ├── Exchange.py         # Trading integrations (Binance, Alpaca, Kraken)
 │   ├── History.py          # Backtesting with vectorbt
 │   ├── Precognition.py     # ML predictions with AutoGluon
@@ -288,6 +288,8 @@ flowchart LR
         Polygon[Polygon API]
         ALPC[Alpaca Data]
         BLS[BLS API]
+        Bitview[Bitview API]
+        BTC[Bitcoin Network]
     end
     
     subgraph Core["🔧 hyperdrive"]
@@ -312,6 +314,8 @@ flowchart LR
     Polygon --> DS
     ALPC --> DS
     BLS --> DS
+    Bitview --> DS
+    BTC --> DS
     DS --> S3
     S3 --> Hist
     Hist --> ML
@@ -357,7 +361,7 @@ make smoke
 
 ## 📊 Data Collection
 
-Use the scripts provided in the [`scripts/`](https://github.com/alkalescent/hyperdrive/tree/master/scripts) directory as a reference since they are actually used in production daily.
+The scripts in the [`scripts/`](https://github.com/alkalescent/hyperdrive/tree/master/scripts) directory show how the data classes are used. These workflows run them, daily or monthly. The scripts that no workflow names, such as `update_hist_*.py` for longer histories, are started by hand.
 
 Available data collection workflows:
 
@@ -365,6 +369,8 @@ Available data collection workflows:
 - [![Intraday](https://github.com/alkalescent/hyperdrive/workflows/Intraday/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AIntraday) (from Polygon)
 - [![Dividends](https://github.com/alkalescent/hyperdrive/workflows/Dividends/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3ADividends) (from Polygon)
 - [![Splits](https://github.com/alkalescent/hyperdrive/workflows/Splits/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3ASplits) (from Polygon)
+- [![Indicators](https://github.com/alkalescent/hyperdrive/workflows/Indicators/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AIndicators) (from Bitcoin's block headers and Bitview)
+- [![Indices](https://github.com/alkalescent/hyperdrive/workflows/Indices/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AIndices) (from Nasdaq and Wikipedia)
 <!-- Off since 2026-12-31 (.github/workflows/unrate.yml): [![Unemployment](https://github.com/alkalescent/hyperdrive/workflows/Unemployment/badge.svg)](https://github.com/alkalescent/hyperdrive/actions?query=workflow%3AUnemployment) (from Bureau of Labor Statistics) -->
 
 ## 📄 License
