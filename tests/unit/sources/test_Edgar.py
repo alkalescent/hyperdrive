@@ -12,6 +12,7 @@ import requests
 import responses
 
 from hyperdrive import Constants as C
+from hyperdrive.Sentiment import Analyst
 from hyperdrive.sources.Edgar import Edgar
 
 IDENTITY = "Example Research research@example.com"
@@ -302,6 +303,9 @@ class TestFilings:
         for part, body in ((C.RISKS, RISK_TEXT), (C.MDA, MDA_TEXT)):
             for found in df[part].dropna():
                 assert body.strip() in found
+        similar = Analyst().compare_filings(df, C.MDA)
+        assert similar[C.COSINE].isna().tolist() == [True, False, True]
+        assert similar[C.COSINE].iloc[1] > 0.9
 
 
 class TestPlainText:

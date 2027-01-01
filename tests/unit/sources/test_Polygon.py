@@ -12,6 +12,7 @@ from market_samples import polygon_bar
 from massive.rest.models import TickerNews
 
 from hyperdrive import Constants as C
+from hyperdrive.Sentiment import Analyst
 
 
 class TestPolygon:
@@ -130,6 +131,8 @@ class TestPolygonNews:
             C.SENTIMENT: "positive",
             C.REASON: "Won.",
         }
+        scores = Analyst().get_daily_scores(df)
+        assert scores[[C.SCORE, C.COUNT]].to_numpy().tolist() == [[1, 1]]
 
     def test_get_news_without_articles(
         self, polygon: Any, mock_polygon_client: MagicMock
