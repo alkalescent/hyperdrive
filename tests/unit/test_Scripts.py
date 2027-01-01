@@ -6,6 +6,7 @@ import runpy
 from collections.abc import Generator
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -945,6 +946,36 @@ def test_spreadsheet_leaves_unavailable_cells_blank(
         module.main()
 
     sheet.update_cell.assert_not_called()
+
+
+def test_spreadsheet_logs_no_amount(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The crypto estimate goes into the sheet, and not into the public log."""
+    module = load_script("scripts.update_spreadsheet")
+    monkeypatch.setattr("sys.argv", ["update_spreadsheet.py"])
+    monkeypatch.delenv("SPREADSHEET_DRY_RUN", raising=False)
+    sheet = MagicMock()
+    sheet.get_all_records.return_value = [
+        {"Date": "2020-01-08", "Dividends": 0, "Options": 0, "Crypto": "", "Total": ""}
+    ]
+    window = module._window(pd.Timestamp("2020-01-08"))
+    estimate = MagicMock(eth=Decimal("0.0625"), sources=("first", "second"))
+    with (
+        patch.object(module.gspread, "service_account") as gspread,
+        patch.object(module, "Robinhood"),
+        patch.object(module, "StakingRewards") as staking,
+        patch.object(module, "_price_periods", return_value={window: Decimal(4000)}),
+        caplog.at_level("INFO"),
+    ):
+        gspread.return_value.open.return_value.get_worksheet.return_value = sheet
+        staking.return_value.fetch.return_value = {window: estimate}
+        module.main()
+
+    assert sheet.update_cell.call_args_list == [call(2, 4, 250)]
+    assert "2020-01-08: estimate from first, second" in caplog.text
+    assert "0.0625" not in caplog.text
+    assert "250" not in caplog.text
 
 
 @pytest.mark.parametrize("shape", ["complete", "duplicate", "missing"])
