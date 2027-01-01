@@ -935,6 +935,7 @@ from .sources.Bitview import (  # noqa: E402, F401
     BITVIEW_TRIES,
     Bitview,
 )
+from .sources.Edgar import Edgar  # noqa: E402, F401
 from .sources.Glassnode import Glassnode  # noqa: E402, F401
 from .sources.LaborStats import LaborStats  # noqa: E402, F401
 from .sources.Polygon import Polygon  # noqa: E402, F401

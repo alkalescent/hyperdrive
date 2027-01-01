@@ -115,6 +115,18 @@ LINK = "Link"
 SENTIMENT = "Sentiment"
 REASON = "Reason"
 
+# Filings
+CIK = "CIK"  # the SEC's number of a company
+FORM = "Form"
+PERIOD = "Period"  # last day that a filing reports on
+ACCESSION = "Accession"  # the SEC's number of a filing
+DOCUMENT = "Document"
+TEXT = "Text"
+RISKS = "Risks"  # Risk Factors
+MDA = "MDA"  # Management's Discussion and Analysis
+REPORT_FORMS = ("10-K", "10-Q")
+MIN_PART_WORDS = 20
+
 # Unemployment
 UN_RATE = "UnRate"
 
@@ -197,6 +209,10 @@ SCRIPT_FAILURE_THRESHOLD = 0.95
 ALPACA_FREE_DELAY = 0.5
 # Wikimedia takes 10 requests a minute from a User-Agent that names no contact
 WIKI_FREE_DELAY = 6
+# The SEC takes 10 requests a second from one user, all programs together
+SEC_DELAY = 1
+SEC_REFUSALS = (403, 429)
+SEC_REFUSAL_WAIT = 600
 ORDER_FILL_TIMEOUT = 300  # live, generous for a slow open
 ORDER_FILL_TEST_TIMEOUT = 60  # paper, CI reports fast
 ORDER_CANCEL_TIMEOUT = 90  # longer than the minute of Alpaca's request limit
