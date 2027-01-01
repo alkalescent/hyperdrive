@@ -3,6 +3,7 @@
 import os
 from hashlib import sha256
 from pathlib import Path
+from urllib.parse import quote
 
 from dotenv import find_dotenv, load_dotenv
 from pytz import timezone
@@ -60,6 +61,7 @@ IDX_DIR = "indices"
 POLY_DIR = "polygon"
 ALPACA_DIR = "alpaca"
 BTC_DIR = "bitcoin"
+WIKI_DIR = "wikimedia"
 # models
 MODELS_DIR = "models"
 
@@ -101,6 +103,7 @@ PRECISE_TIME_FMT = "%H:%M:%S"
 POS = "Pos"
 NEG = "Neg"
 DELTA = "Delta"
+VIEWS = "Views"
 
 # Unemployment
 UN_RATE = "UnRate"
@@ -182,6 +185,8 @@ FEW_DAYS = str(FEW) + "d"
 SCRIPT_FAILURE_THRESHOLD = 0.95
 
 ALPACA_FREE_DELAY = 0.5
+# Wikimedia takes 10 requests a minute from a User-Agent that names no contact
+WIKI_FREE_DELAY = 6
 ORDER_FILL_TIMEOUT = 300  # live, generous for a slow open
 ORDER_FILL_TEST_TIMEOUT = 60  # paper, CI reports fast
 ORDER_CANCEL_TIMEOUT = 90  # longer than the minute of Alpaca's request limit
@@ -400,6 +405,19 @@ class PathFinder:
             Path to the SOPR CSV file.
         """
         return os.path.join(DATA_DIR, "sopr.csv")
+
+    def get_page_views_path(self, article: str) -> str:
+        """Get the path to the daily page views of a Wikipedia article.
+
+        Args:
+            article: Title of the article, as in "Apple Inc.".
+
+        Returns:
+            Path to the page views CSV file.
+        """
+        # A title can hold characters that a file name cannot, such as / and :
+        name = quote(article.replace(" ", "_"), safe="")
+        return os.path.join(DATA_DIR, SENT_DIR, WIKI_DIR, f"{name}.csv")
 
     def get_headers_path(self) -> str:
         """Get the path to the block headers read since the compiled checkpoint.

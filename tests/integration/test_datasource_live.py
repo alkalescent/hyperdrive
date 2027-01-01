@@ -103,3 +103,16 @@ class TestBitviewIntegration:
         assert {C.TIME, C.SOPR}.issubset(df.columns)
         yesterday = datetime.now(UTC).date() - timedelta(days=1)
         assert df[C.TIME].iloc[-1].date() == yesterday
+
+
+class TestWikimediaIntegration:
+    """Integration tests for Wikimedia's page views API."""
+
+    def test_wikimedia_live_page_views(self) -> None:
+        """Test real page views of an article whose title needs escaping."""
+        from hyperdrive.DataSource import Wikimedia
+
+        df = Wikimedia().get_page_views("AT&T", start="2026-12-01", end="2026-12-07")
+        assert list(df.columns) == [C.TIME, C.VIEWS]
+        assert len(df) == 7
+        assert (df[C.VIEWS] > 0).all()

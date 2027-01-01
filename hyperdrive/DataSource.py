@@ -667,6 +667,34 @@ class MarketData:
         filename = self.finder.get_sopr_path()
         return self._save_series(filename, self.get_sopr, C.DATE_FMT, **kwargs)
 
+    def get_page_views(
+        self, article: str, timeframe: str = "max", **kwargs: Any
+    ) -> pd.DataFrame:
+        """Get cached daily page views of a Wikipedia article.
+
+        Args:
+            article: Title of the article, as in "Apple Inc.".
+            timeframe: Time range for data (default: "max").
+            **kwargs: Additional arguments for subclass implementations.
+
+        Returns:
+            DataFrame with [TIME, VIEWS] columns.
+        """
+        df = self.reader.load_csv(self.finder.get_page_views_path(article))
+        return self.reader.data_in_timeframe(df, C.TIME, timeframe)
+
+    def save_page_views(self, **kwargs: Any) -> str | None:
+        """Save daily page views of a Wikipedia article.
+
+        Args:
+            **kwargs: Arguments passed to get_page_views, including article.
+
+        Returns:
+            Path to saved file, or None if save failed.
+        """
+        filename = self.finder.get_page_views_path(kwargs["article"])
+        return self._save_series(filename, self.get_page_views, C.DATE_FMT, **kwargs)
+
     def standardize_ndx(self, df: pd.DataFrame) -> pd.DataFrame:
         """Standardize NDX (Nasdaq-100) constituency data.
 
@@ -910,3 +938,4 @@ from .sources.Bitview import (  # noqa: E402, F401
 from .sources.Glassnode import Glassnode  # noqa: E402, F401
 from .sources.LaborStats import LaborStats  # noqa: E402, F401
 from .sources.Polygon import Polygon  # noqa: E402, F401
+from .sources.Wikimedia import Wikimedia  # noqa: E402, F401
