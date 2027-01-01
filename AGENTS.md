@@ -109,13 +109,6 @@ any new batch job rather than letting the first exception decide.
 `scripts/` holds procedural glue and all logic lives in `hyperdrive/`. Most scripts are under 60
 lines. If a script grows a function worth testing, that function belongs in a module.
 
-### Schedule Awareness
-
-`Flow.get_workflow_start_time` parses the cron expression out of `.github/workflows/{name}.yml` and
-`is_workflow_running` estimates a run's duration from symbol count times `POLY_FREE_DELAY`. The code
-reads its own schedule so scheduled jobs do not contend for the same rate limit. Keep that link
-intact when adding or retiming a workflow.
-
 ### Test Layout
 
 One test file per module, named after it. A new module arrives with its test file in the same change.
@@ -201,6 +194,9 @@ One workflow per data domain, each with its own cron and a comment translating U
 - cron: "0 16 * * *"
   # 11am EST every day (for crypto)
 ```
+
+Dividends, splits, OHLC and intraday share the rate limit of one Polygon key. Each planned start comes
+after the time limit of the one before it, and no code checks this. Keep the gaps when you retime one.
 
 Each job declares only the secrets its script actually needs, which keeps blast radius small. Follow
 that when adding a workflow instead of copying a full secret block.
