@@ -193,6 +193,27 @@ def test_score_articles(hub: SimpleNamespace) -> None:
     assert C.SCORE not in articles
 
 
+def test_articles_are_read_with_the_start_of_their_text(hub: SimpleNamespace) -> None:
+    """Test the summary is read, the text only without one, and neither for long."""
+    articles = pd.DataFrame(
+        {
+            C.SYMBOL: "Acme",
+            C.TITLE: ["Results are out", "Results are out", "Acme loses", None, None],
+            C.SUMMARY: ["Acme wins", None, None, "Acme wins", None],
+            C.CONTENT: ["Acme loses", "Acme wins", None, None, None],
+        }
+    )
+
+    scores = NewsModel().score_articles(articles)[C.SCORE]
+    assert scores.round(6).tolist() == [0.7, 0.7, -0.7, 0.7, 0]
+    read = {text for text, _ in hub.tokenizer.pairs}
+    assert "Results are out. Acme wins" in read
+    assert {"Acme loses", "Acme wins", ""} <= read
+
+    late = articles.iloc[:1].assign(**{C.SUMMARY: "x " * 450 + "Acme wins"})
+    assert NewsModel().score_articles(late)[C.SCORE].tolist() == pytest.approx([0])
+
+
 def test_uneven_and_empty_input(hub: SimpleNamespace) -> None:
     """Test a missing company raises, and no texts give no scores."""
     with pytest.raises(ValueError, match="2 texts need as many companies"):

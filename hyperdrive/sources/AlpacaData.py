@@ -156,7 +156,10 @@ class AlpacaData(MarketData):
         content: bool = False,
         **kwargs: Any,
     ) -> pd.DataFrame:
-        """Fetch news articles about a stock or coin. Alpaca has them from 2015 on.
+        """Fetch news articles about a stock or coin.
+
+        A free account got articles from 2026-04-29 on when asked on 2027-01-01. Many
+        are about companies listed outside the US, and the symbol names no exchange.
 
         Alpaca shows only the latest version of an article, so a test on history may
         use its text from UPDATED on. Analyst.get_daily_scores does so.

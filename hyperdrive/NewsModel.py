@@ -15,6 +15,8 @@ MODEL = "MoritzLaurer/deberta-v3-base-zeroshot-v2.0-c"
 REVISION = "bddf8c5411c34ac3565e16e04384fd68b2618dda"
 # What the model judges for each company, in the order good, bad
 STATEMENTS = ("This news is good for {company}.", "This news is bad for {company}.")
+# Letters read of a summary or a text. Most summaries are shorter.
+BODY = 900
 
 
 class NewsModel:
@@ -160,7 +162,7 @@ class NewsModel:
     def read_articles(
         self, articles: pd.DataFrame, names: Mapping[str, str] | None = None
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Judge the title of each article for its company.
+        """Judge each article for its company, by its title and how its text starts.
 
         Args:
             articles: Articles as for score_articles.
@@ -171,16 +173,29 @@ class NewsModel:
         """
         names = names or {}
         companies = [names.get(symbol, symbol) for symbol in articles[C.SYMBOL]]
-        return self.read(articles[C.TITLE].fillna("").tolist(), companies)
+        return self.read(self._get_texts(articles), companies)
+
+    def _get_texts(self, articles: pd.DataFrame) -> list[str]:
+        """Join each title with the start of its summary, or else of its text."""
+        empty = pd.Series("", index=articles.index)
+        summary, content = (
+            articles.get(column, empty).fillna("") for column in (C.SUMMARY, C.CONTENT)
+        )
+        body = summary.where(summary != "", content).str.slice(0, BODY)
+        title = articles[C.TITLE].fillna("")
+        both = (title != "") & (body != "")
+        return (title + both.map({True: ". ", False: ""}) + body).tolist()
 
     def score_articles(
         self, articles: pd.DataFrame, names: Mapping[str, str] | None = None
     ) -> pd.DataFrame:
-        """Score the title of each article for its company.
+        """Score each article for its company, by its title and how its text starts.
 
         Args:
             articles: Articles with [SYMBOL, TITLE] columns, as from
-                Polygon.get_news, with one row for each article and company.
+                Polygon.get_news, with one row for each article and company. With a
+                SUMMARY or a CONTENT column, its first letters are read too. They
+                often say what the title leaves open, and take about twice the time.
             names: Company name of each symbol (default: the symbol itself). A
                 title says "Apple" more often than "AAPL".
 

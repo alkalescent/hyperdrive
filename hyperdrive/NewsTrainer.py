@@ -74,7 +74,7 @@ class NewsTrainer:
         Args:
             articles: Articles with [TIME, SYMBOL, ARTICLE, TITLE, SENTIMENT] columns,
                 as from Polygon.get_market_news. Rows without a title or one of the
-                three labels are left out.
+                three labels are left out. The model reads a SUMMARY column too.
 
         Returns:
             The articles to train on, to validate on, and of the last stretch.
@@ -199,10 +199,11 @@ class NewsTrainer:
         return f"{self.model.revision[:12]}+{digest[:12]}"
 
     def score_articles(self, articles: pd.DataFrame) -> pd.DataFrame:
-        """Score the title of each article for its company.
+        """Score each article for its company, by the same columns as in training.
 
         Args:
-            articles: Articles with [SYMBOL, TITLE] columns.
+            articles: Articles with [SYMBOL, TITLE] columns, and SUMMARY or CONTENT
+                if the articles to train on had it.
 
         Returns:
             The articles with a SCORE column from -1 to 1, for

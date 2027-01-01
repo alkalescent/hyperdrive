@@ -1070,6 +1070,28 @@ class TestUpdateNews:
         )
         assert result == (0, days)
 
+    @pytest.mark.parametrize("provider", ["sec", "sec-all"])
+    def test_daily_run_asks_the_sec_once_for_a_day(
+        self, monkeypatch: pytest.MonkeyPatch, provider: str
+    ) -> None:
+        """Test a stored day costs no request, since a filing never changes."""
+        folder = {"sec": "edgar", "sec-all": "edgar_all"}[provider]
+        module = load_script("scripts.update_news")
+        days = self.DAYS[:5]
+        stored = {C.PathFinder().get_news_path(day, folder) for day in days[:3]}
+        source = MagicMock(provider=folder)
+        source.get_news_days.return_value = days
+        source.writer.store.key_exists.side_effect = lambda key: key in stored
+        maker = MagicMock(return_value=source)
+        monkeypatch.setattr(module, "Edgar", maker)
+
+        assert module.main(provider) == 0
+
+        asked = [args.args[0] for args in source.save_market_news.call_args_list]
+        assert asked == days[3:]
+        every_item = {"every_item": True} if provider == "sec-all" else {}
+        assert maker.call_args == call(**every_item)
+
     def test_backfill_goes_on_where_it_stopped(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:

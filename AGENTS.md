@@ -62,7 +62,7 @@ Retry and throttling are written once and reused. Do not hand-roll either at a c
 - `obey_free_limit` and `log_api_call_time` for free-tier spacing
 - `Polygon.paginate` for page walking
 - `Edgar.fetch` for every request to the SEC, which limits a user over all programs and machines. No
-  test or workflow here sends one
+  test or workflow here sends one. The `sec` job of `news.yml` waits for its secret
 
 The established idiom is a private inner closure returned through the wrapper:
 

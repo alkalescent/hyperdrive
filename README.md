@@ -287,8 +287,8 @@ print(changes[[C.TIME, C.COSINE, C.JACCARD]])
 
 A later value never changes an earlier result. The page views of a day are known after it ends, a score at the day's close, and a filing may come after the close of its day.
 
-- **News Archive**: `scripts/update_news.py polygon` (or `alpaca`) stores every article of the past week in your bucket, one file per day and provider. Add a first day, as in `2025-06-01`, to fill in the history
-- **News Model**: `NewsModel().score_articles(articles, {"TSLA": "Tesla"})` scores each title for its company with a [pinned open model](https://huggingface.co/MoritzLaurer/deberta-v3-base-zeroshot-v2.0-c), after `pip install 'hyperdrive[news]'`. `NewsTrainer` fits a light classifier on top of it to a provider's own labels, and measures how well they agree
+- **News Archive**: `scripts/update_news.py polygon` (or `alpaca`) stores every article of the past week in your bucket, one file per day and provider. Add a first day, as in `2025-06-01`, to fill in the history. `sec` does the same for the earnings releases of all companies, and `sec-all` for their releases on every item of an 8-K. A day takes one request for each 8-K filing, about 230 on a usual day
+- **News Model**: `NewsModel().score_articles(articles, {"TSLA": "Tesla"})` scores each article for its company, by its title and summary, with a [pinned open model](https://huggingface.co/MoritzLaurer/deberta-v3-base-zeroshot-v2.0-c), after `pip install 'hyperdrive[news]'`. `NewsTrainer` fits a light classifier on top of it to a provider's own labels, and measures how well they agree
 - **Scores Only**: `analyst.get_score_table(articles, NewsModel().revision)` keeps the daily scores apart from the articles, without any title, text, link, or article number
 - **Press Releases**: `Edgar().get_releases("TSLA", item="2.02")` returns the earnings releases attached to 8-K filings, with the time in UTC at which the SEC took them
 - **Text Models**: `analyst.get_text_score(text, scorer)` scores a text with your own model, a function that returns a score from -1 to 1 for each passage of a list

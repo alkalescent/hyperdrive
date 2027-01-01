@@ -5,22 +5,30 @@ import sys
 
 from hyperdrive import Constants as C
 from hyperdrive.Constants import PathFinder
-from hyperdrive.DataSource import AlpacaData, Polygon
+from hyperdrive.DataSource import AlpacaData, Edgar, Polygon
 
 
 def main(provider: str, since: str = "") -> int:
     """Store the last days' articles, or those of each missing day since a date.
 
-    A second run with the same date goes on where the first one stopped.
+    A second run with the same date goes on where the first one stopped. The provider
+    sec gives press releases on earnings, and sec-all those on every item of an 8-K.
     """
-    sources = {"polygon": Polygon, "alpaca": lambda: AlpacaData(paper=True)}
+    sources = {
+        "polygon": Polygon,
+        "alpaca": lambda: AlpacaData(paper=True),
+        "sec": Edgar,
+        "sec-all": lambda: Edgar(every_item=True),
+    }
     source = sources[provider]()
     days = source.get_news_days(since)
     asked = stored = missed = in_a_row = 0
     for day in days:
         filename = PathFinder().get_news_path(day, source.provider)
         try:
-            if since and source.writer.store.key_exists(filename):
+            # A filing never changes, so the SEC is asked for each day once
+            once = since or provider.startswith("sec")
+            if once and source.writer.store.key_exists(filename):
                 continue
             asked += 1
             if source.save_market_news(day):

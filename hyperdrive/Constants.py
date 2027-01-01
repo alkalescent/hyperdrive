@@ -66,7 +66,14 @@ WIKI_DIR = "wikimedia"
 # models
 MODELS_DIR = "models"
 
-folders = {"polygon": POLY_DIR, "alpaca": ALPACA_DIR}
+SEC_DIR = "sec"
+SEC_ALL_DIR = "sec_all"  # releases on every item, not only on earnings
+folders = {
+    "polygon": POLY_DIR,
+    "alpaca": ALPACA_DIR,
+    "edgar": SEC_DIR,
+    "edgar_all": SEC_ALL_DIR,
+}
 
 # Column Names
 # Symbols / Generic
@@ -132,6 +139,8 @@ RISKS = "Risks"  # Risk Factors
 MDA = "MDA"  # Management's Discussion and Analysis
 REPORT_FORMS = ("10-K", "10-Q")
 ITEMS = "Items"  # numbers of what an 8-K reports, such as 2.02
+TOPICS = "Topics"  # names of these items, where the SEC gives no number
+EARNINGS = "Results of Operations and Financial Condition"  # item 2.02
 EXHIBIT = "Exhibit"
 ACCEPTED = "Accepted"  # when the SEC took a filing
 MIN_PART_WORDS = 20
@@ -228,6 +237,7 @@ WIKI_FREE_DELAY = 6
 SEC_DELAY = 1
 SEC_REFUSALS = (403, 429)
 SEC_REFUSAL_WAIT = 600
+SEC_ITEMS_START = "2004-08-23"  # since when an 8-K has these items
 ORDER_FILL_TIMEOUT = 300  # live, generous for a slow open
 ORDER_FILL_TEST_TIMEOUT = 60  # paper, CI reports fast
 ORDER_CANCEL_TIMEOUT = 90  # longer than the minute of Alpaca's request limit
