@@ -77,7 +77,6 @@
         "ray",
         "scikit-learn",
         "scipy",
-        "ta",
         "torch",
         "transformers",
         "vectorbt",
