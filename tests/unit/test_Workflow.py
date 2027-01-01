@@ -241,6 +241,17 @@ def test_no_switch_turns_on_another() -> None:
     assert not [(a, b) for a in names for b in names if a != b and a in b]
 
 
+def test_a_pull_request_leaves_the_rebalanced_account_alone() -> None:
+    """Its job cancels open orders and sells holdings that it does not know."""
+    trading = [
+        job
+        for job in WORKFLOWS["pr"]["jobs"].values()
+        if "encrypted/optimize_portfolio.py" in str(job.get("steps"))
+    ]
+    assert len(trading) == 1
+    assert "!contains(vars.PRIVATE_JOBS, 'rebalance')" in trading[0]["if"]
+
+
 def test_the_private_record_cannot_hold_up_the_signal() -> None:
     """It comes after the order, for a short time, and its error shows on the run."""
     *_, order, record, _ = WORKFLOWS["predict"]["jobs"]["build"]["steps"]

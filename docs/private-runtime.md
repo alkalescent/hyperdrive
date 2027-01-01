@@ -70,7 +70,8 @@ no cash to spend until its sales have paid that back. A larger debit fails the r
 before its first order.
 If a run stops halfway, the next one finds its orders at the broker by their IDs
 and finishes that target before it takes a newer one. Nothing else may trade in
-the account.
+the account, so `rebalance` switches off the pull request job that trades in the
+same paper account.
 
 A target that is wrong or does not fit the account fails the run. So does an order
 that the broker refuses or does not fill completely, and a buy that buying power
