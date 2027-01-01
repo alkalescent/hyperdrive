@@ -73,29 +73,29 @@ jobs:
           SINCE: ${{ inputs.since }}
         run: uv run --frozen --no-dev python scripts/update_news.py alpaca "$SINCE"
 
-  # Off until the repository has the secret EDGAR_IDENTITY: the name and the contact
-  # that the SEC asks of every program. A usual day takes about 230 requests, one a
-  # second. A year of history takes about 64,000, so several runs with the same date.
-  # sec:
-  #   runs-on: ubuntu-latest
-  #   timeout-minutes: 330
-  #
-  #   steps:
-  #     - name: Checkout repo
-  #       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-  #
-  #     - name: Set up Python and uv
-  #       uses: ./.github/actions/setup
-  #
-  #     - name: Install dependencies
-  #       run: make ci
-  #
-  #     - name: Update press releases from the SEC
-  #       env:
-  #         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-  #         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-  #         AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
-  #         S3_BUCKET: ${{ secrets.S3_BUCKET }}
-  #         EDGAR_IDENTITY: ${{ secrets.EDGAR_IDENTITY }}
-  #         SINCE: ${{ inputs.since }}
-  #       run: uv run --frozen --no-dev python scripts/update_news.py sec-all "$SINCE"
+  # Asks for each day once, with the name and the contact that the SEC wants from every
+  # program. A usual day takes about 230 requests, one a second. A year of history takes
+  # about 64,000, so several runs with the same date.
+  sec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python and uv
+        uses: ./.github/actions/setup
+
+      - name: Install dependencies
+        run: make ci
+
+      - name: Update press releases from the SEC
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          EDGAR_IDENTITY: ${{ secrets.EDGAR_IDENTITY }}
+          SINCE: ${{ inputs.since }}
+        run: uv run --frozen --no-dev python scripts/update_news.py sec-all "$SINCE"
