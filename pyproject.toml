@@ -60,7 +60,7 @@ ml = [
 # the same libraries, so this adds nothing to an install with ml.
 news = [
     "torch>=2.6,<2.10",
-    "transformers[sentencepiece]>=4.56,<4.58",
+    "transformers[sentencepiece]>=5.25,<5.26",
     "scikit-learn>=1.6.1,<1.8",
 ]
 # smooth() and generate_icosphere() in Calculus.py
