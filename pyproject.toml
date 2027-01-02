@@ -9,7 +9,7 @@ authors = [{ name = "Krish Suchak" }]
 # What collecting and storing data, and the calculations on it, need. Each extra
 # below adds what one more use needs.
 dependencies = [
-    "python-dotenv>=1.1.0",
+    "python-dotenv>=1.2.2",
     # AutoGluon caps pandas, numpy and scipy. The same caps here and in the
     # extras give an install without it the versions that the tests run on.
     "pandas>=2.2.3,<2.4",
@@ -21,10 +21,11 @@ dependencies = [
     "boto3>=1.38.13",
     "massive>=2.1.0",
     "pytz>=2025.2",
-    "cryptography>=44.0.3",
+    # 48.0.1 is the newest with a wheel for Intel Macs. uv.lock holds a later one.
+    "cryptography>=48.0.1",
     "beautifulsoup4>=4.13.4",
-    "lxml>=5.4.0",
-    "requests>=2.32.5",
+    "lxml>=6.1.0",
+    "requests>=2.33.0",
 ]
 
 [project.optional-dependencies]
