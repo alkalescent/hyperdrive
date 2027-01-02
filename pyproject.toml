@@ -60,11 +60,11 @@ ml = [
     "autogluon.tabular[catboost,fastai,lightgbm,ray,xgboost]>=1.3.0,<1.6",
     "scikit-learn>=1.6.1,<1.8",
 ]
-# NewsModel.py, which loads them on first use, and NewsTrainer.py. AutoGluon needs
-# the same torch, so this adds only transformers to an install with ml.
+# NewsModel.py, which loads them on first use, and NewsTrainer.py
 news = [
-    "torch>=2.6,<2.10",
-    "transformers[sentencepiece]>=4.56,<4.58",
+    # With the ml extra, AutoGluon 1.5.0 holds torch below 2.10.
+    "torch>=2.6,<3",
+    "transformers[sentencepiece]>=4.56,<6",
     "scikit-learn>=1.6.1,<1.8",
 ]
 # smooth() and generate_icosphere() in Calculus.py

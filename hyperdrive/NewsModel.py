@@ -79,7 +79,10 @@ class NewsModel:
                     AutoTokenizer,
                 )
             # Weights in any format but safetensors can run code when they load
-            pinned = {"revision": self.revision, "trust_remote_code": False}
+            pinned: dict[str, Any] = {
+                "revision": self.revision,
+                "trust_remote_code": False,
+            }
             tokenizer = AutoTokenizer.from_pretrained(self.name, **pinned)
             model = AutoModelForSequenceClassification.from_pretrained(
                 self.name, use_safetensors=True, dtype=float32, **pinned
