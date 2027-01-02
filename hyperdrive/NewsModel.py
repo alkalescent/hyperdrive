@@ -9,6 +9,7 @@ import pandas as pd
 
 from . import Constants as C
 from .Sentiment import Scorer
+from .Utils import extra
 
 MODEL = "MoritzLaurer/deberta-v3-base-zeroshot-v2.0-c"
 # The weights are pinned, so that a score means the same on every machine and day.
@@ -71,16 +72,12 @@ class NewsModel:
             ImportError: If the packages of the "news" extra are missing.
         """
         if self.parts is None:
-            try:
+            with extra("news"):
                 from torch import float32
                 from transformers import (
                     AutoModelForSequenceClassification,
                     AutoTokenizer,
                 )
-            except ImportError as error:
-                raise ImportError(
-                    "The news model needs more packages: pip install 'hyperdrive[news]'"
-                ) from error
             # Weights in any format but safetensors can run code when they load
             pinned = {"revision": self.revision, "trust_remote_code": False}
             tokenizer = AutoTokenizer.from_pretrained(self.name, **pinned)

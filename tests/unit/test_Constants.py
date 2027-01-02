@@ -11,6 +11,12 @@ from hyperdrive.Constants import PathFinder, get_env_int
 finder = PathFinder()
 
 
+def test_abs_tol_is_vectorbt_s() -> None:
+    """The constant follows the library it is used with, without importing it."""
+    math = pytest.importorskip("vectorbt.utils.math_")
+    assert math.abs_tol == C.ABS_TOL
+
+
 class TestPathFinder:
     """Tests for the PathFinder path utility class."""
 

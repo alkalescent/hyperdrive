@@ -7,9 +7,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from icosphere import icosphere
 from numpy.linalg import norm
-from scipy.signal import savgol_filter
+
+from .Utils import extra
 
 # Type alias for 3D point coordinates (can be tuple, list, or array-like)
 Point3D = Sequence[float] | np.ndarray
@@ -89,6 +89,9 @@ class Calculator:
         Returns:
             Smoothed array.
         """
+        with extra("math"):
+            from scipy.signal import savgol_filter
+
         length = window + 1 if window % 2 == 0 else window + 2
         values = np.asarray(series, dtype=np.float64)
         missing = ~np.isfinite(values)
@@ -325,6 +328,9 @@ class Calculator:
         Returns:
             Tuple of (vertices, faces) arrays.
         """
+        with extra("math"):
+            from icosphere import icosphere
+
         vertices, faces = icosphere(refinement)
         length = norm(vertices, axis=1).reshape((-1, 1))
         vertices = vertices / length * radius + center

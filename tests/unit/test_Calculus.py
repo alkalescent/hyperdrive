@@ -1,7 +1,10 @@
 """Tests for the Calculus module."""
 
+import sys
+
 import numpy as np
 import pandas as pd
+import pytest
 from scipy.signal import savgol_filter
 
 from hyperdrive.Calculus import Calculator
@@ -187,6 +190,18 @@ class TestCalculator:
         vertices, faces = calc.generate_icosphere(1.0, np.array([0, 0, 0]), 1)
         assert len(vertices) > 0
         assert len(faces) > 0
+
+    def test_a_missing_library_names_its_extra(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A plain install holds neither scipy nor icosphere."""
+        monkeypatch.setitem(sys.modules, "scipy.signal", None)
+        monkeypatch.setitem(sys.modules, "icosphere", None)
+        command = r'pip install "hyperdrive\[math\]"'
+        with pytest.raises(ImportError, match=command):
+            calc.smooth(pd.Series([1.0, 2.0, 3.0]), 1, 1)
+        with pytest.raises(ImportError, match=command):
+            calc.generate_icosphere(1.0, np.array([0, 0, 0]), 1)
 
     def test_generate_octahedron(self) -> None:
         """Test generate_octahedron."""

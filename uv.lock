@@ -1414,37 +1414,69 @@ torch = [
 name = "hyperdrive"
 source = { editable = "." }
 dependencies = [
-    { name = "autogluon" },
     { name = "beautifulsoup4" },
     { name = "boto3" },
     { name = "cryptography" },
-    { name = "gspread" },
-    { name = "icosphere" },
-    { name = "imbalanced-learn" },
     { name = "lxml" },
     { name = "massive" },
     { name = "numpy" },
     { name = "pandas" },
-    { name = "plotly" },
     { name = "polars" },
     { name = "pyarrow" },
-    { name = "pyotp" },
-    { name = "python-binance" },
     { name = "python-dotenv" },
     { name = "pytz" },
     { name = "requests" },
+]
+
+[package.optional-dependencies]
+all = [
+    { name = "autogluon" },
+    { name = "gspread" },
+    { name = "icosphere" },
+    { name = "imbalanced-learn" },
+    { name = "plotly" },
+    { name = "pyotp" },
+    { name = "python-binance" },
     { name = "robin-stocks" },
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "selenium" },
     { name = "ta" },
+    { name = "torch" },
+    { name = "transformers", extra = ["sentencepiece"] },
     { name = "vectorbt" },
 ]
-
-[package.optional-dependencies]
+backtest = [
+    { name = "imbalanced-learn" },
+    { name = "plotly" },
+    { name = "scikit-learn" },
+    { name = "scipy" },
+    { name = "ta" },
+    { name = "vectorbt" },
+]
+browser = [
+    { name = "selenium" },
+]
+math = [
+    { name = "icosphere" },
+    { name = "scipy" },
+]
+ml = [
+    { name = "autogluon" },
+    { name = "scikit-learn" },
+]
 news = [
+    { name = "scikit-learn" },
     { name = "torch" },
-    { name = "transformers" },
+    { name = "transformers", extra = ["sentencepiece"] },
+]
+sheets = [
+    { name = "gspread" },
+]
+trade = [
+    { name = "pyotp" },
+    { name = "python-binance" },
+    { name = "robin-stocks" },
 ]
 
 [package.dev-dependencies]
@@ -1467,35 +1499,53 @@ qr = [
 
 [package.metadata]
 requires-dist = [
-    { name = "autogluon", specifier = ">=1.3.0,<1.6" },
+    { name = "autogluon", marker = "extra == 'all'", specifier = ">=1.3.0,<1.6" },
+    { name = "autogluon", marker = "extra == 'ml'", specifier = ">=1.3.0,<1.6" },
     { name = "beautifulsoup4", specifier = ">=4.13.4" },
     { name = "boto3", specifier = ">=1.38.13" },
     { name = "cryptography", specifier = ">=44.0.3" },
-    { name = "gspread", specifier = ">=6.2.1" },
-    { name = "icosphere", specifier = ">=0.1.3" },
-    { name = "imbalanced-learn", specifier = ">=0.13.0" },
+    { name = "gspread", marker = "extra == 'all'", specifier = ">=6.2.1" },
+    { name = "gspread", marker = "extra == 'sheets'", specifier = ">=6.2.1" },
+    { name = "icosphere", marker = "extra == 'all'", specifier = ">=0.1.3" },
+    { name = "icosphere", marker = "extra == 'math'", specifier = ">=0.1.3" },
+    { name = "imbalanced-learn", marker = "extra == 'all'", specifier = ">=0.13.0" },
+    { name = "imbalanced-learn", marker = "extra == 'backtest'", specifier = ">=0.13.0" },
     { name = "lxml", specifier = ">=5.4.0" },
     { name = "massive", specifier = ">=2.1.0" },
-    { name = "numpy", specifier = ">=1.26.4" },
-    { name = "pandas", specifier = ">=2.2.3" },
-    { name = "plotly", specifier = "<7" },
+    { name = "numpy", specifier = ">=1.26.4,<2.4" },
+    { name = "pandas", specifier = ">=2.2.3,<2.4" },
+    { name = "plotly", marker = "extra == 'all'", specifier = "<7" },
+    { name = "plotly", marker = "extra == 'backtest'", specifier = "<7" },
     { name = "polars", specifier = ">=1.0.0" },
-    { name = "pyarrow", specifier = ">=14.0.0" },
-    { name = "pyotp", specifier = ">=2.12.3" },
-    { name = "python-binance", specifier = ">=1.0.28" },
+    { name = "pyarrow", specifier = ">=14.0.0,<21" },
+    { name = "pyotp", marker = "extra == 'all'", specifier = ">=2.12.3" },
+    { name = "pyotp", marker = "extra == 'trade'", specifier = ">=2.12.3" },
+    { name = "python-binance", marker = "extra == 'all'", specifier = ">=1.0.28" },
+    { name = "python-binance", marker = "extra == 'trade'", specifier = ">=1.0.28" },
     { name = "python-dotenv", specifier = ">=1.1.0" },
     { name = "pytz", specifier = ">=2025.2" },
     { name = "requests", specifier = ">=2.32.5" },
-    { name = "robin-stocks", specifier = ">=3.4.0" },
-    { name = "scikit-learn", specifier = ">=1.6.1,<1.8" },
-    { name = "scipy", specifier = ">=1.15.3" },
-    { name = "selenium", specifier = ">=4.27.1" },
-    { name = "ta", specifier = ">=0.11.0" },
-    { name = "torch", marker = "extra == 'news'", specifier = ">=2.6" },
-    { name = "transformers", marker = "extra == 'news'", specifier = ">=4.56" },
-    { name = "vectorbt", specifier = ">=0.28.0" },
+    { name = "robin-stocks", marker = "extra == 'all'", specifier = ">=3.4.0" },
+    { name = "robin-stocks", marker = "extra == 'trade'", specifier = ">=3.4.0" },
+    { name = "scikit-learn", marker = "extra == 'all'", specifier = ">=1.6.1,<1.8" },
+    { name = "scikit-learn", marker = "extra == 'backtest'", specifier = ">=1.6.1,<1.8" },
+    { name = "scikit-learn", marker = "extra == 'ml'", specifier = ">=1.6.1,<1.8" },
+    { name = "scikit-learn", marker = "extra == 'news'", specifier = ">=1.6.1,<1.8" },
+    { name = "scipy", marker = "extra == 'all'", specifier = ">=1.15.3,<1.17" },
+    { name = "scipy", marker = "extra == 'backtest'", specifier = ">=1.15.3,<1.17" },
+    { name = "scipy", marker = "extra == 'math'", specifier = ">=1.15.3,<1.17" },
+    { name = "selenium", marker = "extra == 'all'", specifier = ">=4.27.1" },
+    { name = "selenium", marker = "extra == 'browser'", specifier = ">=4.27.1" },
+    { name = "ta", marker = "extra == 'all'", specifier = ">=0.11.0" },
+    { name = "ta", marker = "extra == 'backtest'", specifier = ">=0.11.0" },
+    { name = "torch", marker = "extra == 'all'", specifier = ">=2.6,<2.10" },
+    { name = "torch", marker = "extra == 'news'", specifier = ">=2.6,<2.10" },
+    { name = "transformers", extras = ["sentencepiece"], marker = "extra == 'all'", specifier = ">=4.56,<4.58" },
+    { name = "transformers", extras = ["sentencepiece"], marker = "extra == 'news'", specifier = ">=4.56,<4.58" },
+    { name = "vectorbt", marker = "extra == 'all'", specifier = ">=0.28.0" },
+    { name = "vectorbt", marker = "extra == 'backtest'", specifier = ">=0.28.0" },
 ]
-provides-extras = ["news"]
+provides-extras = ["all", "backtest", "browser", "math", "ml", "news", "sheets", "trade"]
 
 [package.metadata.requires-dev]
 dev = [

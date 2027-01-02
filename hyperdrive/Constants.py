@@ -7,7 +7,6 @@ from urllib.parse import quote
 
 from dotenv import find_dotenv, load_dotenv
 from pytz import timezone
-from vectorbt.utils.math_ import abs_tol
 
 load_dotenv(find_dotenv("config.env"))
 
@@ -181,7 +180,7 @@ REBALANCE_TOLERANCE = "0.01"  # of equity, that a buy may fall short of its weig
 
 # API
 BAL = "Bal"
-ABS_TOL = abs_tol
+ABS_TOL = 1e-12  # vectorbt's abs_tol, which takes seconds to import
 
 # Model
 MAX_MODEL_AGE_DAYS = 90  # 3 months

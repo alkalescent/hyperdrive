@@ -4,15 +4,18 @@ import os
 from typing import Any
 
 import pandas as pd
-import pyotp
-import robin_stocks.robinhood as rh
 from dotenv import find_dotenv, load_dotenv
-from robin_stocks.robinhood import urls
 
 from . import Constants as C
 from .Constants import PathFinder
 from .DataSource import MarketData
 from .FileOps import FileReader, FileWriter
+from .Utils import extra
+
+with extra("trade"):
+    import pyotp
+    import robin_stocks.robinhood as rh
+    from robin_stocks.robinhood import urls
 
 _market: MarketData | None = None
 

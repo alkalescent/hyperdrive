@@ -60,4 +60,4 @@ jobs:
           PRIVATE_CODE: ${{ env.PRIVATE == 'true' && secrets.PRIVATE_CODE || '' }}
           RENOVATE_APP_ID: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_ID || '' }}
           RENOVATE_APP_PRIVATE_KEY: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_PRIVATE_KEY || '' }}
-        run: ${{ env.PRIVATE == 'true' && 'exec .venv/bin/python scripts/run_private.py optimize_portfolio' || 'uv run --frozen --no-dev python encrypted/optimize_portfolio.py' }}
+        run: ${{ env.PRIVATE == 'true' && 'exec .venv/bin/python scripts/run_private.py optimize_portfolio' || 'uv run --frozen --all-extras --no-dev python encrypted/optimize_portfolio.py' }}

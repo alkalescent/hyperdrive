@@ -215,7 +215,7 @@ jobs:
       run: |
         # Dependencies come from PyPI, pinned by hash in uv.lock, so a project
         # on TestPyPI under a dependency's name is never installed.
-        uv export --frozen --no-dev --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
+        uv export --frozen --all-extras --no-dev --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
         pip install --require-hashes -r "$RUNNER_TEMP/requirements.txt"
     
     - name: Install from TestPyPI
@@ -232,9 +232,9 @@ jobs:
 
   # `pip install hyperdrive` resolves the newest dependencies the pyproject
   # bounds allow, ignoring uv.lock. This job installs the built wheel the same
-  # way and runs the smoke and unit tests on it, so a dependency release that
-  # breaks hyperdrive fails a pull request before a release reaches PyPI,
-  # where Smoke PyPI would first see it.
+  # way, first without extras and then with all, and runs the smoke and unit
+  # tests on it, so a dependency release that breaks hyperdrive fails a pull
+  # request before a release reaches PyPI, where Smoke PyPI would first see it.
   smoke-fresh-install:
     name: Smoke Fresh Install
     needs: test
@@ -252,9 +252,14 @@ jobs:
     - name: Build wheel
       run: uv build --wheel --out-dir "$RUNNER_TEMP/dist"
 
-    - name: Install wheel with fresh dependencies
+    - name: Install wheel without extras
       run: |
         pip install "$RUNNER_TEMP"/dist/*.whl
+        python tests/smoke.py --plain
+
+    - name: Install wheel with fresh dependencies
+      run: |
+        pip install "$(echo "$RUNNER_TEMP"/dist/*.whl)[all]"
         pip show vectorbt plotly polars pyarrow numpy | grep -E '^(Name|Version):'
 
     - name: Run smoke tests
@@ -420,8 +425,9 @@ jobs:
         S3_BUCKET: ${{ secrets.S3_DEV_BUCKET }}
         # Ray 2.54+ leaves .git out of the working directory it ships to its
         # workers, and each worker's `uv run` needs .git for the hatch-vcs version.
+        # It takes the options of the one below, so that one names the extras.
         RAY_OVERRIDE_RUNTIME_ENV_DEFAULT_EXCLUDES: ""
-      run: uv run --frozen --no-dev python encrypted/create_model.py
+      run: uv run --frozen --all-extras --no-dev python encrypted/create_model.py
 
   optimize-portfolio:
     name: Optimize Portfolio
@@ -446,7 +452,7 @@ jobs:
         S3_BUCKET: ${{ secrets.S3_DEV_BUCKET }}
         ALPACA_PAPER: ${{ secrets.ALPACA_PAPER }}
         ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
-      run: uv run --frozen --no-dev python encrypted/optimize_portfolio.py
+      run: uv run --frozen --all-extras --no-dev python encrypted/optimize_portfolio.py
 
   # Wave 4: Visualization and prediction (parallel, depend on model)
   visualize:
@@ -465,7 +471,7 @@ jobs:
         AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
         AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
         S3_BUCKET: ${{ secrets.S3_DEV_BUCKET }}
-      run: uv run --frozen --no-dev python scripts/visualize.py
+      run: uv run --frozen --all-extras --no-dev python scripts/visualize.py
 
   predict-signal:
     name: Predict Signal
@@ -492,7 +498,7 @@ jobs:
         EMIT_SECRET: ${{ secrets.DEV_EMIT_SECRET }}
         SALT: ${{ secrets.SALT }}
         RH_PASSWORD: ${{ secrets.RH_PASSWORD }}
-      run: uv run --frozen --no-dev python encrypted/predict_signal.py
+      run: uv run --frozen --all-extras --no-dev python encrypted/predict_signal.py
 
   # Wave 5: API update and order execution (parallel, depend on signal prediction)
   update-api:

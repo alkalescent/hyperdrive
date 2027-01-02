@@ -5,14 +5,17 @@ from typing import Any, cast
 
 import numpy as np
 import pandas as pd
-import vectorbt as vbt
-from scipy.signal import argrelextrema
-from sklearn.decomposition import PCA
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
 
 from . import Constants as C
 from .Calculus import Calculator
+from .Utils import extra
+
+with extra("backtest"):
+    import vectorbt as vbt
+    from scipy.signal import argrelextrema
+    from sklearn.decomposition import PCA
+    from sklearn.model_selection import train_test_split
+    from sklearn.preprocessing import StandardScaler
 
 
 class Historian:
@@ -268,7 +271,8 @@ class Historian:
         Returns:
             Tuple of resampled features and labels.
         """
-        from imblearn.over_sampling import SMOTE
+        with extra("backtest"):
+            from imblearn.over_sampling import SMOTE
 
         sm = SMOTE()
         X_res, y_res = sm.fit_resample(X_train, y_train)

@@ -4,12 +4,15 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from autogluon.tabular import TabularDataset, TabularPredictor
-from sklearn.decomposition import PCA
 
 from . import Constants as C
 from .Calculus import Calculator
 from .FileOps import FileReader, FileWriter
+from .Utils import extra
+
+with extra("ml"):
+    from autogluon.tabular import TabularDataset, TabularPredictor
+    from sklearn.decomposition import PCA
 
 
 class Oracle:

@@ -105,7 +105,7 @@ jobs:
           PRIVATE_CODE: ${{ env.PRIVATE == 'true' && secrets.PRIVATE_CODE || '' }}
           RENOVATE_APP_ID: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_ID || '' }}
           RENOVATE_APP_PRIVATE_KEY: ${{ env.PRIVATE == 'true' && secrets.RENOVATE_APP_PRIVATE_KEY || '' }}
-        run: ${{ env.PRIVATE == 'true' && 'exec .venv/bin/python scripts/run_private.py predict_signal' || 'uv run --frozen --no-dev python encrypted/predict_signal.py' }}
+        run: ${{ env.PRIVATE == 'true' && 'exec .venv/bin/python scripts/run_private.py predict_signal' || 'uv run --frozen --all-extras --no-dev python encrypted/predict_signal.py' }}
 
       # Also after a failed prediction, which may have saved its signal by then. The
       # script waits for the alerts ten minutes at most, then orders without them.
