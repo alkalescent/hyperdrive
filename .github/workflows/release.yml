@@ -23,9 +23,9 @@ jobs:
   # A merge whose commit message holds [skip release] runs the tests and stops:
   # no tag, no PyPI upload, no GitHub release. Renovate's lock file and action
   # updates carry it, since they leave the package and its dependency ranges as
-  # they were. The tag action's own #none would not do: it reads every commit
-  # since the last tag, so the next merge would skip its bump and Publish PyPI
-  # would upload the existing version again.
+  # they were. The #none of scripts/version.py would not do: it reads every
+  # commit since the last tag, so the next merge would skip its bump and Publish
+  # PyPI would upload the existing version again.
   version:
     name: Version
     needs: test
@@ -42,18 +42,23 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
-        token: ${{ secrets.GITHUB_TOKEN }}
+        persist-credentials: false
     
-    - name: Bump version and push tag
+    - name: Work out the version
       id: version
-      uses: anothrNick/github-tag-action@4ed44965e0db8dab2b466a16da04aec3cc312fd8 # 1.75.0
+      run: python3 scripts/version.py >> "$GITHUB_OUTPUT"
+    
+    # A second run of a release finds its tag, and has none to push. The call
+    # fails if the tag exists, so no tag ever moves. If the first run reached
+    # PyPI, a second full run stops at the upload, since the version is there.
+    - name: Push the tag
+      if: ${{ steps.version.outputs.new_tag != steps.version.outputs.old_tag }}
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        DEFAULT_BUMP: minor
-        WITH_V: true
-        TAG_CONTEXT: repo
-        BRANCH_HISTORY: compare
-        INITIAL_VERSION: 1.0.0
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        NEW_TAG: ${{ steps.version.outputs.new_tag }}
+      run: |
+        gh api "repos/$GITHUB_REPOSITORY/git/refs" --silent \
+          -f "ref=refs/tags/$NEW_TAG" -f "sha=$GITHUB_SHA"
     
     - name: Set version output
       id: set-version
@@ -136,10 +141,12 @@ jobs:
     
     steps:
     - name: Create Release
-      uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
-      with:
-        tag_name: ${{ needs.version.outputs.tag_name }}
-        body: |
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ needs.version.outputs.tag_name }}
+        # GitHub adds its generated notes below these.
+        NOTES: |
           ## 📦 Installation
           
           ```bash
@@ -150,8 +157,11 @@ jobs:
           ```bash
           uv pip install hyperdrive==${{ needs.version.outputs.pypi_version }}
           ```
-        generate_release_notes: true
-        draft: false
+      # A second run may find the release that the first one made.
+      run: >-
+        gh release view "$TAG" --json url --jq .url ||
+        gh release create "$TAG" --verify-tag --title "$TAG"
+        --notes "$NOTES" --generate-notes
 
   smoke-pypi:
     name: Smoke PyPI

@@ -1,9 +1,12 @@
 NAME := $(shell basename $(CURDIR))
 
 # DEV=1 includes dev dependencies
-# The jobs here use every extra
 UV_SYNC := uv sync --all-extras $(if $(DEV),--dev,--no-dev)
-UV_SYNC_FROZEN := uv sync --frozen --all-extras $(if $(DEV),--dev,--no-dev)
+# `make ci` installs every extra, EXTRAS="trade backtest" only the named ones,
+# and EXTRAS= none
+EXTRAS := all
+EXTRA_FLAGS = $(if $(filter all,$(EXTRAS)),--all-extras,$(addprefix --extra ,$(EXTRAS)))
+UV_SYNC_FROZEN := uv sync --frozen $(EXTRA_FLAGS) $(if $(DEV),--dev,--no-dev)
 # --locked stops when uv.lock is out of date with pyproject.toml instead of
 # re-locking it
 UV_RUN := uv run --locked --all-extras
@@ -13,7 +16,7 @@ UV_RUN := uv run --locked --all-extras
 help:
 	@echo "Available targets:"
 	@echo "  install - Install dependencies and all extras (DEV=1 for dev deps)"
-	@echo "  ci      - Install with frozen lock file (DEV=1 for dev deps)"
+	@echo "  ci      - Install with frozen lock file (DEV=1 for dev deps, EXTRAS= for none)"
 	@echo "  lint    - Run ruff linter and formatter check"
 	@echo "  format  - Run ruff formatter"
 	@echo "  type    - Run type checking with ty"

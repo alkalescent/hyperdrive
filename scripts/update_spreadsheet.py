@@ -183,12 +183,11 @@ def main() -> None:
                 usd = (estimate.eth * price).quantize(
                     Decimal("1"), rounding=ROUND_HALF_UP
                 )
+                # Anybody can read the log of a run on GitHub, so it holds no amount
                 LOGGER.info(
-                    "Crypto %s: %s ETH from %s, %s USD",
+                    "Crypto %s: estimate from %s",
                     window.end.date(),
-                    estimate.eth,
                     ", ".join(estimate.sources),
-                    usd,
                 )
                 writes.append((index + row_offset, column_numbers["Crypto"], int(usd)))
             else:

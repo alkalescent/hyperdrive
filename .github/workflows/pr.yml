@@ -86,18 +86,9 @@ jobs:
         fetch-depth: 0  # Need full history for version calculation
         persist-credentials: false
     
-    - name: Calculate next version (dry run)
+    - name: Work out the next version
       id: version
-      uses: anothrNick/github-tag-action@4ed44965e0db8dab2b466a16da04aec3cc312fd8 # 1.75.0
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        DRY_RUN: true
-        DEFAULT_BUMP: minor
-        WITH_V: true
-        PRERELEASE: true
-        PRERELEASE_SUFFIX: rc
-        BRANCH_HISTORY: compare
-        INITIAL_VERSION: 1.0.0
+      run: python3 scripts/version.py >> "$GITHUB_OUTPUT"
     
     - name: Set up Python and uv
       uses: ./.github/actions/setup
@@ -105,14 +96,9 @@ jobs:
     - name: Calculate PyPI version
       id: set-version
       run: |
-        # Get base version from tag action (e.g., v1.2.0-rc.0)
-        BASE_TAG="${NEW_TAG}"
-        # Strip 'v' prefix and '-rc.X' suffix to get base version (e.g., 1.2.0)
-        BASE_VERSION="${BASE_TAG#v}"
-        BASE_VERSION="${BASE_VERSION%-rc.*}"
-        # Create unique prerelease version: {base}rc{pr_number}.dev{run_number}
+        # Create unique prerelease version: {version}rc{pr_number}.dev{run_number}
         # e.g., 1.2.0rc42.dev7 for PR #42, run #7
-        PYPI_VERSION="${BASE_VERSION}rc${{ github.event.pull_request.number }}.dev${{ github.run_number }}"
+        PYPI_VERSION="${NEW_TAG#v}rc${{ github.event.pull_request.number }}.dev${{ github.run_number }}"
         echo "Tag version: $NEW_TAG"
         echo "PyPI version: $PYPI_VERSION"
         echo "pypi_version=$PYPI_VERSION" >> "$GITHUB_OUTPUT"
@@ -151,17 +137,14 @@ jobs:
           const part = process.env.PART;
           const pypiVersion = process.env.PYPI_VERSION;
           
-          // Extract base version (remove -rc.X suffix for display)
-          const baseVersion = newTag.replace(/-rc\.\d+$/, '');
-          
           const body = `## 📦 Version Preview
           
           - **Current version:** \`${oldTag}\`
           - **Bump type:** \`${part}\`
-          - **Release version:** \`${baseVersion}\`
+          - **Release version:** \`${newTag}\`
           - **TestPyPI version:** \`${pypiVersion}\`
           
-          When this PR is merged, version will be bumped to \`${baseVersion}\`.
+          When this PR is merged, version will be bumped to \`${newTag}\`.
           
           To change the bump type, include in commit message: \`#major\`, \`#minor\`, or \`#patch\``;
           
@@ -214,9 +197,11 @@ jobs:
     - name: Install dependencies from PyPI
       run: |
         # Dependencies come from PyPI, pinned by hash in uv.lock, so a project
-        # on TestPyPI under a dependency's name is never installed.
+        # on TestPyPI under a dependency's name is never installed. The list is
+        # complete. --no-deps, since pip would refuse the versions that
+        # pyproject.toml overrides for uv.
         uv export --frozen --all-extras --no-dev --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
-        pip install --require-hashes -r "$RUNNER_TEMP/requirements.txt"
+        pip install --no-deps --require-hashes -r "$RUNNER_TEMP/requirements.txt"
     
     - name: Install from TestPyPI
       env:
@@ -330,7 +315,7 @@ jobs:
       with:
         persist-credentials: false
     - uses: ./.github/actions/setup
-    - run: make ci
+    - run: make ci EXTRAS="trade backtest"
     - name: Import update_api
       # main() runs only under __main__, so the import builds no clients.
       run: >-
@@ -368,7 +353,7 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup
-    - run: make ci
+    - run: make ci EXTRAS=
     - name: Update indices
       env:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -390,7 +375,7 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup
-    - run: make ci
+    - run: make ci EXTRAS=
     - name: Update OHLC
       env:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -512,7 +497,7 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - uses: ./.github/actions/setup
-    - run: make ci
+    - run: make ci EXTRAS="trade backtest"
     - name: Update API
       env:
         AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}

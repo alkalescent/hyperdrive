@@ -251,7 +251,7 @@ class TestPolygonIntraday:
         assert waits == expected
 
     def test_get_intraday_skips_empty_day(self, polygon: Any) -> None:
-        """Test a day without bars is skipped and later days are still requested."""
+        """Test one request serves every day, and a day without bars is skipped."""
 
         class Bar:
             def __init__(self, timestamp: int) -> None:
@@ -262,31 +262,53 @@ class TestPolygonIntraday:
                 self.transactions = 1
 
         dates = polygon.traveller.dates_in_range("3d")
-        requested: list[str] = []
+        requested: list[tuple[str, str]] = []
 
-        def get_aggs(*args: Any, from_: str, **kwargs: Any) -> list[Bar]:
-            requested.append(from_)
-            if from_ == dates[1]:
-                return []  # what massive returns for a day without bars
-            # 17:00 UTC falls on the same date in New York
-            bar_time = datetime.strptime(from_, C.DATE_FMT).replace(hour=17, tzinfo=UTC)
-            return [Bar(int(bar_time.timestamp() * 1000))]
+        def get_aggs(*args: Any, from_: str, to: str, **kwargs: Any) -> list[Bar]:
+            requested.append((from_, to))
+            bar_times = [
+                # 17:00 UTC falls on the same date in New York
+                datetime.strptime(date, C.DATE_FMT).replace(hour=17, tzinfo=UTC)
+                for date in (dates[0], dates[2])
+            ]
+            return [Bar(int(bar_time.timestamp() * 1000)) for bar_time in bar_times]
 
         polygon.client.get_aggs = get_aggs
         polygon.obey_free_limit = MagicMock()
 
         dfs = list(polygon.get_intraday(symbol="AAPL", timeframe="3d"))
 
-        assert requested == dates
+        assert requested == [(dates[0], dates[2])]
         assert [df[C.TIME].dt.strftime(C.DATE_FMT).tolist() for df in dfs] == [
             [dates[0]],
             [dates[2]],
         ]
 
+    def test_get_intraday_splits_a_long_timeframe(self, polygon: Any) -> None:
+        """Test no request can pass the limit on bars, and no date is left out."""
+        polygon.obey_free_limit = MagicMock()
+        get_aggs = polygon.client.get_aggs
+        get_aggs.return_value = []
+        dates = polygon.traveller.dates_in_range("61d")
+
+        assert list(polygon.get_intraday(symbol="X%3ABTCUSD", timeframe="61d")) == []
+
+        requested = [
+            (request.kwargs["from_"], request.kwargs["to"])
+            for request in get_aggs.call_args_list
+        ]
+        assert requested == [
+            (dates[0], dates[29]),
+            (dates[30], dates[59]),
+            (dates[60], dates[60]),
+        ]
+        assert C.POLY_MAX_AGGS_DAYS * 24 * 60 <= C.POLY_MAX_AGGS_LIMIT
+        assert polygon.obey_free_limit.call_count == 3
+
     def test_get_intraday_retries_a_failed_request(
         self, polygon: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Test a date is requested again, within the rate limit, when it fails."""
+        """Test dates are requested again, within the rate limit, after a failure."""
         monkeypatch.setattr("hyperdrive.DataSource.sleep", lambda delay: None)
         polygon.obey_free_limit = MagicMock()
         polygon.traveller.dates_in_range = lambda timeframe: [
@@ -294,13 +316,16 @@ class TestPolygonIntraday:
             "2024-03-12",
         ]
         get_aggs = polygon.client.get_aggs
-        get_aggs.side_effect = [ConnectionError("reset"), [], []]
+        get_aggs.side_effect = [ConnectionError("reset"), []]
 
         assert list(polygon.get_intraday(symbol="AAPL")) == []
 
-        requested = [request.kwargs["from_"] for request in get_aggs.call_args_list]
-        assert requested == ["2024-03-11", "2024-03-11", "2024-03-12"]
-        assert polygon.obey_free_limit.call_count == 3
+        requested = [
+            (request.kwargs["from_"], request.kwargs["to"])
+            for request in get_aggs.call_args_list
+        ]
+        assert requested == [("2024-03-11", "2024-03-12")] * 2
+        assert polygon.obey_free_limit.call_count == 2
 
     def test_get_intraday_raises_when_a_date_keeps_failing(
         self, polygon: Any, monkeypatch: pytest.MonkeyPatch

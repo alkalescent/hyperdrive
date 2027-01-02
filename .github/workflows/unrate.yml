@@ -32,7 +32,7 @@ jobs:
         uses: ./.github/actions/setup
 
       - name: Install dependencies
-        run: make ci
+        run: make ci EXTRAS=
 
       - name: Update unemployment
         env:

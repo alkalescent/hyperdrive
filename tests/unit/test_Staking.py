@@ -9,11 +9,11 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 import requests
 import responses
-from pytest_mock import MockerFixture
 
 from hyperdrive import Constants as C
 from hyperdrive.Staking import (
@@ -891,14 +891,15 @@ class TestBlending:
         assert "uncorroborated" not in caplog.text
 
     def test_configured_provider_validation(
-        self, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Use the new environment-backed constants and validate them."""
         monkeypatch.setattr(C, "VALIDATOR", str(VALIDATOR))
         monkeypatch.setattr(C, "ETH_ADDR", RECIPIENT)
         monkeypatch.setattr(C, "DUNE", "key")
-        dune = mocker.patch("hyperdrive.Staking.DuneRewardProvider")
-        quick = mocker.patch("hyperdrive.Staking.QuickNodeRewardProvider")
+        dune, quick = MagicMock(), MagicMock()
+        monkeypatch.setattr("hyperdrive.Staking.DuneRewardProvider", dune)
+        monkeypatch.setattr("hyperdrive.Staking.QuickNodeRewardProvider", quick)
         rewards = StakingRewards()
         assert list(rewards.providers) == ["dune", "quicknode"]
         dune.assert_called_once_with("key", VALIDATOR, RECIPIENT)

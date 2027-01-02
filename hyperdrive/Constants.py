@@ -223,6 +223,7 @@ POLY_FREE_DELAY = 13
 POLY_MAX_LIMIT = 1000
 POLY_FREE_HISTORY = "2y"  # of news
 POLY_MAX_AGGS_LIMIT = 50000
+POLY_MAX_AGGS_DAYS = 30  # of 1,440 minutes, which stay under that limit
 FEW = 3
 FEW_DAYS = str(FEW) + "d"
 NEWS_DAYS = 7  # that a daily run asks for again

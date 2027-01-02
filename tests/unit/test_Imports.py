@@ -5,6 +5,7 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
 from smoke import EXTRA_MODULES, get_plain_modules
 
 HEAVY_LIBRARIES = {
@@ -70,3 +71,9 @@ def test_all_holds_every_extra() -> None:
     (requirement,) = extras.pop("all")
     assert requirement == f"hyperdrive[{','.join(extras)}]"
     assert set(EXTRA_MODULES.values()) <= set(extras)
+
+
+def test_the_backtest_extra_holds_what_vectorbt_loads_on_demand() -> None:
+    """Vectorbt imports `ta` inside a function, where no search for imports looks."""
+    vbt = pytest.importorskip("vectorbt")
+    assert vbt.IndicatorFactory.get_ta_indicators()

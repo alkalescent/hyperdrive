@@ -9,20 +9,23 @@ authors = [{ name = "Krish Suchak" }]
 # What collecting and storing data, and the calculations on it, need. Each extra
 # below adds what one more use needs.
 dependencies = [
-    "python-dotenv>=1.1.0",
-    # AutoGluon caps pandas, numpy, pyarrow and scipy. The same caps here and in
-    # the extras give an install without it the versions that the tests run on.
+    "python-dotenv>=1.2.2",
+    # AutoGluon caps pandas, numpy and scipy. The same caps here and in the
+    # extras give an install without it the versions that the tests run on.
     "pandas>=2.2.3,<2.4",
     "numpy>=1.26.4,<2.4",
-    "pyarrow>=14.0.0,<21",
+    # 26.0.1 repairs the Brotli decoder in pyarrow. With the ml extra pip takes
+    # 20.0.0, since AutoGluon refuses 21 and later ([tool.uv] below).
+    "pyarrow>=14.0.1,<27",
     "polars>=1.0.0",
     "boto3>=1.38.13",
     "massive>=2.1.0",
     "pytz>=2025.2",
-    "cryptography>=44.0.3",
+    # 48.0.1 is the newest with a wheel for Intel Macs. uv.lock holds a later one.
+    "cryptography>=48.0.1",
     "beautifulsoup4>=4.13.4",
-    "lxml>=5.4.0",
-    "requests>=2.32.5",
+    "lxml>=6.1.0",
+    "requests>=2.33.0",
 ]
 
 [project.optional-dependencies]
@@ -42,6 +45,8 @@ backtest = [
     # on them ("Bad property path: scattermapbox"). vectorbt sets no upper bound.
     # vectorbt 1.1.1 fixes them and needs pandas 3, which autogluon refuses.
     "plotly<7",
+    # vectorbt imports ta only when vbt.ta is called, so a search for imports
+    # finds none.
     "ta>=0.11.0",
     "scipy>=1.15.3,<1.17",
     # scikit-learn 1.8.0 raises LinAlgError where 1.7 warned on a class whose
@@ -53,14 +58,17 @@ backtest = [
 ml = [
     # AutoGluon loads a model only in the version that saved it, and the model in
     # use was saved by 1.5.0. Raise this together with a newly trained model.
-    "autogluon>=1.3.0,<1.6",
+    # `autogluon` itself adds the image, text and time series parts, 60 packages
+    # that nothing here imports. Its extra `all` adds two models more, Mitra and
+    # TabPFNMix, which hold transformers below 5.
+    "autogluon.tabular[catboost,fastai,lightgbm,ray,xgboost]>=1.3.0,<1.6",
     "scikit-learn>=1.6.1,<1.8",
 ]
-# NewsModel.py, which loads them on first use, and NewsTrainer.py. AutoGluon needs
-# the same libraries, so this adds nothing to an install with ml.
+# NewsModel.py, which loads them on first use, and NewsTrainer.py
 news = [
-    "torch>=2.6,<2.10",
-    "transformers[sentencepiece]>=4.56,<4.58",
+    # With the ml extra, AutoGluon 1.5.0 holds torch below 2.10.
+    "torch>=2.6,<3",
+    "transformers[sentencepiece]>=4.56,<6",
     "scikit-learn>=1.6.1,<1.8",
 ]
 # smooth() and generate_icosphere() in Calculus.py
@@ -70,9 +78,10 @@ math = [
 ]
 # scripts/update_spreadsheet.py
 sheets = ["gspread>=6.2.1"]
-# The Glassnode client that is commented out in sources/Glassnode.py
-browser = ["selenium>=4.27.1"]
-all = ["hyperdrive[trade,backtest,ml,news,math,sheets,browser]"]
+# For the Glassnode client that is commented out in sources/Glassnode.py. Both
+# return together: uncomment this, and add `browser` to `all`.
+# browser = ["selenium>=4.27.1"]
+all = ["hyperdrive[trade,backtest,ml,news,math,sheets]"]
 
 [dependency-groups]
 # Every entry has a version, since Renovate skips one without, also when a
@@ -86,15 +95,14 @@ dev = [
     # of riding along with a lock file refresh.
     "ruff==0.17.8",
     "moto>=5.2.7",
-    "pytest-mock>=3.17.0",
     "responses>=0.26.3",
     "pyyaml>=6.0.3",
     {include-group = "qr"},
     "ty==1.5.0",
     # The range above still lets AutoGluon move: an update of a package it caps,
-    # such as pyarrow, takes it back to 1.3.1. This pin holds uv.lock, and with
+    # such as ray, can take it back to 1.3.1. This pin holds uv.lock, and with
     # it the scheduled jobs, at the version that saved the model.
-    "autogluon==1.5.0",
+    "autogluon.tabular[catboost,fastai,lightgbm,ray,xgboost]==1.5.0",
 ]
 # Only the QR job installs this, next to the main dependencies.
 qr = ["qrcode[pil]>=8.2"]
@@ -119,6 +127,20 @@ version-file = "hyperdrive/_version.py"
 # uv locks no release younger than this, the wait Renovate gives an update
 # (renovate.json). A frozen install takes the lock file as it is.
 exclude-newer = "7 days"
+# soupsieve, which beautifulsoup4 needs, requires Python 3.11.5 from 3.0.2 on.
+# Without this line uv.lock also keeps an old one for 3.11.0 to 3.11.4. It applies
+# to this repository alone: pip still installs the package on those.
+environments = ["python_full_version >= '3.11.5'"]
+# Versions that AutoGluon 1.5.0 refuses, though it works with them. Remove each
+# one when AutoGluon allows it.
+override-dependencies = [
+    # 26.0.1 repairs the Brotli decoder. AutoGluon reads and writes Parquet files
+    # with it.
+    "pyarrow>=26.0.1,<27",
+    # 0.2.7 imports pkg_resources, which the repaired setuptools no longer has.
+    # AutoGluon searches parameters with it.
+    "hyperopt>=0.3.0,<0.4",
+]
 
 [tool.ruff]
 target-version = "py311"
