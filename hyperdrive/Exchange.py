@@ -489,7 +489,11 @@ class AlpacaEx(CEX):
         return TradeAsset(fractional, kind == "crypto", step, minimum)
 
     def get_trade_balance(self) -> TradeBalance:
-        """Return equity and cap spendable cash at the broker's buying power."""
+        """Return equity and cap spendable cash at the broker's buying power.
+
+        Orders can leave a small debit, which counts as no cash until sales have
+        paid it back. A larger one is a loan, and is refused.
+        """
         account = self.get_account()
         equity = Decimal(account["equity"])
         cash = Decimal(account["cash"])
@@ -499,9 +503,10 @@ class AlpacaEx(CEX):
             or account["account_blocked"]
             or not all(x.is_finite() for x in (equity, cash, buying_power))
             or equity <= 0
-            or cash < 0
         ):
             raise ValueError("Account cannot rebalance from its available cash")
+        if cash < -equity * Decimal(C.CASH_DEBIT_LIMIT):
+            raise ValueError("Account cannot rebalance while it owes a loan")
         return TradeBalance(equity, max(Decimal(0), min(cash, buying_power)))
 
     def get_trade_holdings(self) -> dict[str, TradeHolding]:

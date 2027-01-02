@@ -241,6 +241,17 @@ def test_no_switch_turns_on_another() -> None:
     assert not [(a, b) for a in names for b in names if a != b and a in b]
 
 
+def test_a_pull_request_leaves_the_rebalanced_account_alone() -> None:
+    """Its job cancels open orders and sells holdings that it does not know."""
+    trading = [
+        job
+        for job in WORKFLOWS["pr"]["jobs"].values()
+        if "encrypted/optimize_portfolio.py" in str(job.get("steps"))
+    ]
+    assert len(trading) == 1
+    assert "!contains(vars.PRIVATE_JOBS, 'rebalance')" in trading[0]["if"]
+
+
 def test_the_private_record_cannot_hold_up_the_signal() -> None:
     """It comes after the order, for a short time, and its error shows on the run."""
     *_, order, record, _ = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
@@ -257,6 +268,28 @@ def test_the_private_record_cannot_hold_up_the_signal() -> None:
         "PRIVATE_CODE",
         *APP,
     }
+
+
+def test_a_run_that_waits_keeps_the_private_record_first(
+    longest_wait: timedelta,
+) -> None:
+    """A run that starts in the evening would otherwise leave its day without one."""
+    steps = WORKFLOWS["predict"]["jobs"]["build"]["steps"]
+    *_, early, sleep, _, _, _, record, _ = steps
+    assert "scripts/sleep.py" in sleep["run"]
+    assert record["run"] in early["run"]
+    assert early["env"] == record["env"]
+    assert early["if"] in record["if"]
+
+    # Every start that can wait is covered, and no other is held up.
+    first = re.search(r"date -u \+%H%M\)\" -ge (\d\d)(\d\d) ]", early["run"])
+    assert first
+    start = timedelta(hours=int(first[1]), minutes=int(first[2]))
+    spare = timedelta(days=1) - longest_wait - start
+    assert timedelta(0) <= spare <= timedelta(minutes=30)
+    # Its error stops neither the signal nor the record at the end.
+    assert early["continue-on-error"] is True
+    assert early["timeout-minutes"] <= 5
 
 
 @pytest.mark.parametrize("name", SCHEDULED)

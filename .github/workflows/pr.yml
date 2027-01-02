@@ -432,7 +432,9 @@ jobs:
   optimize-portfolio:
     name: Optimize Portfolio
     needs: update-ohlc
-    if: ${{ !startsWith(github.head_ref, 'renovate/') }}
+    # It trades in the paper account, where nothing else may trade while
+    # rebalance.yml does (docs/private-runtime.md).
+    if: ${{ !startsWith(github.head_ref, 'renovate/') && !contains(vars.PRIVATE_JOBS, 'rebalance') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

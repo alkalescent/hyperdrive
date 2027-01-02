@@ -71,6 +71,28 @@ jobs:
           key: bitcoin-headers-${{ github.run_id }}
           restore-keys: bitcoin-headers-
 
+      # Runs start hours late, and the next step can wait five hours more. The
+      # record does not need that wait, so a run in reach of it keeps the record
+      # first. An error here stops nothing: the same step at the end shows it.
+      - name: Keep a private record before the wait
+        if: contains(vars.PRIVATE_JOBS, 'forward')
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          ALPACA_PAPER: ${{ secrets.ALPACA_PAPER }}
+          ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+          PRIVATE_CODE: ${{ secrets.PRIVATE_CODE }}
+          RENOVATE_APP_ID: ${{ secrets.RENOVATE_APP_ID }}
+          RENOVATE_APP_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+        run: |
+          if [ "$(date -u +%H%M)" -ge 1800 ]; then
+            exec .venv/bin/python scripts/run_private.py forward
+          fi
+
       - name: Sleep until 00:00 UTC
         run: uv run --frozen --no-dev python scripts/sleep.py 00:00
 

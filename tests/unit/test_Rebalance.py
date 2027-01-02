@@ -610,6 +610,7 @@ class AlpacaAnswers:
             ]
         }
         self.inactive: set[str] = set()
+        self.fault: dict[str, Any] = {}
         self.post_ids: list[str] = []
         patch.setattr(Exchange.requests, "request", self.answer)
         patch.setattr(module, "sleep", self.advance)
@@ -682,14 +683,14 @@ class AlpacaAnswers:
                 "buying_power": cash,
                 "trading_blocked": False,
                 "account_blocked": False,
-            }
+            } | (self.fault if broker.sent else {})
         elif path.startswith("assets/"):
             symbol = path.split("/")[1]
             body = {
                 "class": "us_equity",
                 "status": "active",
                 "tradable": symbol not in self.inactive,
-                "fractionable": True,
+                "fractionable": not broker.whole,
             }
         elif path == "orders:by_client_order_id":
             order = broker.orders.get(query["client_order_id"][0])
@@ -788,6 +789,125 @@ def test_catch_up_latest_close(
     assert days == [FINDER.get_decision_path(str(FRIDAY))]
     assert json.loads(store.objects[days[0]]) == {"session": str(FRIDAY)}
     assert len(http.post_ids) == (2 if trades else 0)
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize(
+    "weights", ['{"AAA":0,"BBB":0.2,"CCC":0.8}', '{"AAA":0.5,"BBB":0.2,"CCC":0.3}']
+)
+@pytest.mark.parametrize("debit", ["0", "0.5", "1", "1.01"])
+def test_sales_pay_back_a_small_debit(
+    http: AlpacaAnswers, debit: str, weights: str, partial: bool
+) -> None:
+    """Reach the same holdings as without the debit, and refuse a loan."""
+    store, broker = Bucket(), http.broker
+    # An equity of 100 each time, at a price of 20
+    value = 100 + D(debit)
+    broker.cash, broker.partial = -D(debit), partial
+    broker.positions = {"AAA": TradeHolding(value / 20, value / 20, value)}
+    store.write_object(
+        FINDER.get_target_path(), target(weights, at=eastern(FRIDAY, 16))
+    )
+    rebalance = Rebalance(store, http.exchange)
+    if debit == "1.01":
+        with pytest.raises(ValueError, match="owes a loan"):
+            rebalance.trade(broker.now)
+        assert not broker.sent
+        return
+    with pytest.raises(ValueError, match="fill") if partial else nullcontext():
+        rebalance.trade(broker.now)
+    held = {name: holding.quantity * 20 for name, holding in broker.positions.items()}
+    assert broker.cash == 100 - sum(held.values()) == 0
+    if not partial:
+        wanted = json.loads(weights, parse_float=D)
+        assert held == {name: 100 * w for name, w in wanted.items() if w}
+
+
+@pytest.mark.parametrize(
+    ("debit", "weights", "whole"),
+    [("1", '{"AAA":0.97,"BBB":0.03}', True), ("0.6", '{"AAA":0.98,"BBB":0.02}', False)],
+    ids=["less-than-a-share", "less-than-a-dollar"],
+)
+def test_debit_that_no_sale_can_pay_back(
+    http: AlpacaAnswers, debit: str, weights: str, whole: bool
+) -> None:
+    """It stays without an error or a buy, and holds back no later target."""
+    store, broker = Bucket(), http.broker
+    path, rebalance = FINDER.get_target_path(), Rebalance(store, http.exchange)
+    broker.cash, broker.whole = -D(debit), whole
+    value = 98 + D(debit)
+    broker.positions = {
+        "AAA": TradeHolding(D(5), D(5), value),
+        "BBB": TradeHolding(D("0.1"), D("0.1"), D(2)),
+    }
+    http.move(FRIDAY, 10)
+    at = eastern(FRIDAY - timedelta(days=1), 16)
+    store.write_object(path, target(weights, at=at))
+    before = broker.now
+    rebalance.trade(broker.now)
+    assert not broker.sent and broker.now == before
+    assert store.read_object(FINDER.get_rebalance_path(True, "fake"))
+    http.move(TUESDAY, 10)
+    at = eastern(FRIDAY, 16)
+    store.write_object(path, target('{"AAA":0,"BBB":0.02}', at=at, id="new"))
+    rebalance.trade(broker.now)
+    assert broker.sent == [("AAA", C.SELL, {"quantity": D(5)})]
+    assert broker.cash == 100 - D(debit)
+
+
+def test_refused_sale_from_a_small_debit(http: AlpacaAnswers) -> None:
+    """A buy waits a minute for cash that never comes, and a restart sends nothing."""
+    store, broker = Bucket(), http.broker
+    broker.cash, broker.refused = D(-1), {"AAA": 403}
+    broker.positions = {"AAA": TradeHolding(D("5.05"), D("5.05"), D(101))}
+    body = target('{"AAA":0.2,"BBB":0.8}', at=eastern(FRIDAY, 16))
+    store.write_object(FINDER.get_target_path(), body)
+    rebalance, before = Rebalance(store, http.exchange), broker.now
+    with pytest.raises(ValueError, match="fill"):
+        rebalance.trade(broker.now)
+    assert broker.now - before == timedelta(minutes=1)
+    broker.refused = {}
+    rebalance.trade(broker.now)
+    assert not broker.sent and len(http.post_ids) == 1
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [{"trading_blocked": True}, {"cash": "NaN"}, {"cash": "-1.01"}],
+    ids=["blocked", "not-a-number", "loan"],
+)
+def test_account_fault_between_orders(
+    http: AlpacaAnswers, fault: dict[str, Any]
+) -> None:
+    """No order follows it, and a later run sends only what is missing."""
+    store, broker = Bucket(), http.broker
+    broker.cash = D("-0.5")
+    broker.positions = {
+        "AAA": TradeHolding(D(3), D(3), D(60)),
+        "BBB": TradeHolding(D("2.025"), D("2.025"), D("40.5")),
+    }
+    body = target('{"AAA":0,"BBB":0.2,"CCC":0.8}', at=eastern(FRIDAY, 16))
+    store.write_object(FINDER.get_target_path(), body)
+    rebalance, http.fault = Rebalance(store, http.exchange), fault
+    for _ in range(2):
+        with pytest.raises(ValueError, match="cannot rebalance"):
+            rebalance.trade(broker.now)
+        assert [symbol for symbol, _, _ in broker.sent] == ["AAA"]
+    http.fault = {}
+    rebalance.trade(broker.now)
+    assert [symbol for symbol, _, _ in broker.sent] == ["AAA", "BBB", "CCC"]
+    assert broker.cash == 0
+
+
+def test_buys_follow_the_equity_of_the_moment(http: AlpacaAnswers) -> None:
+    """Prices can move between two orders of a run."""
+    store, broker = Bucket(), http.broker
+    broker.cash, http.fault = D(-1), {"equity": "96"}
+    broker.positions = {"AAA": TradeHolding(D("5.05"), D("5.05"), D(101))}
+    body = target('{"AAA":0.5,"BBB":0.5}', at=eastern(FRIDAY, 16))
+    store.write_object(FINDER.get_target_path(), body)
+    Rebalance(store, http.exchange).trade(broker.now)
+    assert broker.sent[1:] == [("BBB", C.BUY, {"amount": D(48)})]
 
 
 @pytest.mark.parametrize("trade_fails", [False, True])

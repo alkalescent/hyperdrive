@@ -4,7 +4,7 @@ import io
 import sys
 from collections.abc import Generator
 from datetime import UTC, date, datetime, time
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -929,8 +929,23 @@ def test_rebalance_balance(alpaca: Any, monkeypatch: pytest.MonkeyPatch) -> None
     assert alpaca.get_trade_balance() == balance
     account["buying_power"] = "150"
     assert alpaca.get_trade_balance().cash == 150
+    # Orders left a small debit, or the broker holds cash back
+    for owing in (
+        {"cash": "-1", "buying_power": "0"},
+        {"cash": "-10.005", "buying_power": "0"},
+        {"buying_power": "-5"},
+    ):
+        monkeypatch.setattr(alpaca, "get_account", lambda owing=owing: account | owing)
+        balance = TradeBalance(Decimal("1000.5"), Decimal(0))
+        assert alpaca.get_trade_balance() == balance
     for wrong in (
-        {"cash": "-1"},
+        {"cash": "-10.0051"},
+        {"cash": "NaN"},
+        {"equity": "NaN"},
+        {"buying_power": "NaN"},
+        {"cash": "-Infinity"},
+        {"equity": "Infinity"},
+        {"buying_power": "Infinity"},
         {"equity": "0"},
         {"trading_blocked": True},
         {"account_blocked": True},
@@ -938,6 +953,14 @@ def test_rebalance_balance(alpaca: Any, monkeypatch: pytest.MonkeyPatch) -> None
         monkeypatch.setattr(alpaca, "get_account", lambda wrong=wrong: account | wrong)
         with pytest.raises(ValueError, match="cannot rebalance"):
             alpaca.get_trade_balance()
+    for field in ("equity", "cash", "buying_power"):
+        for faulty in (
+            account | {field: "unknown"},
+            {key: value for key, value in account.items() if key != field},
+        ):
+            monkeypatch.setattr(alpaca, "get_account", lambda faulty=faulty: faulty)
+            with pytest.raises((KeyError, InvalidOperation)):
+                alpaca.get_trade_balance()
 
 
 def test_rebalance_holdings(alpaca: Any, monkeypatch: pytest.MonkeyPatch) -> None:
