@@ -45,6 +45,9 @@ backtest = [
     # on them ("Bad property path: scattermapbox"). vectorbt sets no upper bound.
     # vectorbt 1.1.1 fixes them and needs pandas 3, which autogluon refuses.
     "plotly<7",
+    # vectorbt imports ta only when vbt.ta is called, so a search for imports
+    # finds none.
+    "ta>=0.11.0",
     "scipy>=1.15.3,<1.17",
     # scikit-learn 1.8.0 raises LinAlgError where 1.7 warned on a class whose
     # covariance is not full rank, so run_classifiers fails at its QDA step.

@@ -1095,6 +1095,7 @@ all = [
     { name = "robin-stocks" },
     { name = "scikit-learn" },
     { name = "scipy" },
+    { name = "ta" },
     { name = "torch" },
     { name = "transformers", extra = ["sentencepiece"] },
     { name = "vectorbt" },
@@ -1104,6 +1105,7 @@ backtest = [
     { name = "plotly" },
     { name = "scikit-learn" },
     { name = "scipy" },
+    { name = "ta" },
     { name = "vectorbt" },
 ]
 math = [
@@ -1182,6 +1184,8 @@ requires-dist = [
     { name = "scipy", marker = "extra == 'all'", specifier = ">=1.15.3,<1.17" },
     { name = "scipy", marker = "extra == 'backtest'", specifier = ">=1.15.3,<1.17" },
     { name = "scipy", marker = "extra == 'math'", specifier = ">=1.15.3,<1.17" },
+    { name = "ta", marker = "extra == 'all'", specifier = ">=0.11.0" },
+    { name = "ta", marker = "extra == 'backtest'", specifier = ">=0.11.0" },
     { name = "torch", marker = "extra == 'all'", specifier = ">=2.6,<3" },
     { name = "torch", marker = "extra == 'news'", specifier = ">=2.6,<3" },
     { name = "transformers", extras = ["sentencepiece"], marker = "extra == 'all'", specifier = ">=4.56,<6" },
@@ -3158,6 +3162,16 @@ sdist = { url = "https://files.pythonhosted.org/packages/83/d3/803453b36afefb7c2
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl", hash = "sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5", size = 6299353, upload-time = "2025-04-27T18:04:59.103Z" },
 ]
+
+[[package]]
+name = "ta"
+version = "0.11.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pandas" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e0/9a/37d92a6b470dc9088612c2399a68f1a9ac22872d4e1eff416818e22ab11b/ta-0.11.0.tar.gz", hash = "sha256:de86af43418420bd6b088a2ea9b95483071bf453c522a8441bc2f12bcf8493fd", size = 25308, upload-time = "2023-11-02T13:53:35.434Z" }
 
 [[package]]
 name = "tensorboardx"
