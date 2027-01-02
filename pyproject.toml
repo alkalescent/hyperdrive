@@ -14,7 +14,7 @@ dependencies = [
     # the extras give an install without it the versions that the tests run on.
     "pandas>=2.2.3,<2.4",
     "numpy>=1.26.4,<2.4",
-    "pyarrow>=14.0.0,<21",
+    "pyarrow>=26.0.1,<27",
     "polars>=1.0.0",
     "boto3>=1.38.13",
     "massive>=2.1.0",
