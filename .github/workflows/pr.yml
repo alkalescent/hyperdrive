@@ -197,9 +197,11 @@ jobs:
     - name: Install dependencies from PyPI
       run: |
         # Dependencies come from PyPI, pinned by hash in uv.lock, so a project
-        # on TestPyPI under a dependency's name is never installed.
+        # on TestPyPI under a dependency's name is never installed. The list is
+        # complete. --no-deps, since pip would refuse the versions that
+        # pyproject.toml overrides for uv.
         uv export --frozen --all-extras --no-dev --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
-        pip install --require-hashes -r "$RUNNER_TEMP/requirements.txt"
+        pip install --no-deps --require-hashes -r "$RUNNER_TEMP/requirements.txt"
     
     - name: Install from TestPyPI
       env:
