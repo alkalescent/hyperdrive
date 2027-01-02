@@ -85,7 +85,11 @@ def test_jobs_with_one_polygon_key_take_turns() -> None:
 def test_news_jobs_get_the_keys_of_their_provider_only() -> None:
     """The paper account reads the news, and the date reaches no shell code."""
     jobs = WORKFLOWS["news"]["jobs"]
-    keys = {"polygon": {"POLYGON"}, "alpaca": {"ALPACA_PAPER", "ALPACA_PAPER_SECRET"}}
+    keys = {
+        "polygon": {"POLYGON"},
+        "alpaca": {"ALPACA_PAPER", "ALPACA_PAPER_SECRET"},
+        "sec": {"EDGAR_IDENTITY"},
+    }
     assert jobs.keys() == keys.keys()
     for provider, job in jobs.items():
         run = job["steps"][-1]
@@ -95,7 +99,8 @@ def test_news_jobs_get_the_keys_of_their_provider_only() -> None:
             *keys[provider],
         }
         assert run["env"]["SINCE"] == "${{ inputs.since }}"
-        assert run["run"].endswith(f'scripts/update_news.py {provider} "$SINCE"')
+        source = "sec-all" if provider == "sec" else provider
+        assert run["run"].endswith(f'scripts/update_news.py {source} "$SINCE"')
 
 
 @pytest.mark.parametrize("opens", [timedelta(hours=14.5), timedelta(hours=13.5)])
